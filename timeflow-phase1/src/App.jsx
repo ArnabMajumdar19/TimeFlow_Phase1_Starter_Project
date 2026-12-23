@@ -47,6 +47,21 @@ function formatHours(seconds) {
 function todayLabel() {
   return new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())
 }
+function localDateValue(date = new Date()) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+function dateDisplayLabel(dateValue) {
+  const selected = new Date(`${dateValue}T00:00:00`)
+  const today = new Date()
+  const yesterday = new Date()
+  yesterday.setDate(today.getDate() - 1)
+  if (localDateValue(selected) === localDateValue(today)) return 'Today'
+  if (localDateValue(selected) === localDateValue(yesterday)) return 'Yesterday'
+  return selected.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+}
 function readSaved(key, fallback) {
   try {
     const value = localStorage.getItem(key)
@@ -66,6 +81,7 @@ function App() {
   const [project, setProject] = useState('')
   const [filter, setFilter] = useState('All')
   const [showEntryModal, setShowEntryModal] = useState(false)
+  const [editingEntry, setEditingEntry] = useState(null)
   const [showProjectMenu, setShowProjectMenu] = useState(false)
   const [showProjectModal, setShowProjectModal] = useState(false)
   const [editingProject, setEditingProject] = useState(null)
@@ -73,9 +89,10 @@ function App() {
   const [projectClientInput, setProjectClientInput] = useState('')
   const [projectColorInput, setProjectColorInput] = useState('#8B7CFF')
   const [manualTask, setManualTask] = useState('')
-  const [manualProject, setManualProject] = useState(projects[0].name)
-  const [manualHours, setManualHours] = useState('1')
-  const [manualMinutes, setManualMinutes] = useState('0')
+  const [manualProject, setManualProject] = useState('')
+  const [manualDate, setManualDate] = useState(() => localDateValue())
+  const [manualStart, setManualStart] = useState('09:00')
+  const [manualEnd, setManualEnd] = useState('10:00')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [toast, setToast] = useState('')
 
@@ -88,7 +105,7 @@ function App() {
   useEffect(() => localStorage.setItem('timeflow.projects', JSON.stringify(projects)), [projects])
   useEffect(() => localStorage.setItem('timeflow.timer', JSON.stringify(timer)), [timer])
 
-  const elapsed = timer ? Math.max(0, Math.floor((now - timer.startedAt) / 1000)) : 0
+  const elapsed = timer ? (Number(timer.accumulatedSeconds || 0) + (timer.paused ? 0 : Math.max(0, Math.floor((now - timer.startedAt) / 1000)))) : 0
   const todaySeconds = entries.filter(e => e.date === 'Today').reduce((sum, e) => sum + e.seconds, 0) + elapsed
   const weekSeconds = 35 * 3600 + 42 * 60 + 18 + (timer ? elapsed : 0)
   const projectBreakdown = useMemo(() => {
@@ -110,21 +127,23 @@ function App() {
   }
 
   function startTimer() {
-    if (!task.trim()) {
-      notify('Add a task description before starting.')
-      return
-    }
     if (timer) {
       notify('A timer is already running. Stop it before starting another.')
       return
     }
+
+    const taskName = task.trim()
     const projectName = project.trim()
-    if (!projectName) {
-      notify('Enter a project name before starting.')
+    if (!taskName && !projectName) {
+      notify('Enter a task description or a project name to start the timer.')
       return
     }
-    let selected = projects.find(p => p.name.toLowerCase() === projectName.toLowerCase())
-    if (!selected) {
+
+    // A project is optional. If only a task is supplied, save it under General.
+    let selected = projectName
+      ? projects.find(p => p.name.toLowerCase() === projectName.toLowerCase())
+      : null
+    if (projectName && !selected) {
       const projectColors = ['#8B7CFF', '#31C48D', '#F5A94A', '#38BDF8', '#F472B6', '#A3E635']
       selected = {
         name: projectName,
@@ -133,18 +152,35 @@ function App() {
       }
       setProjects(current => [...current, selected])
     }
-    setProject(selected.name)
+    const resolvedProject = selected || { name: 'General', color: '#64748B', client: 'Unassigned' }
+    const resolvedTask = taskName || 'Work session'
+
+    if (projectName) setProject(resolvedProject.name)
     setShowProjectMenu(false)
-    setTimer({ task: task.trim(), project: selected.name, color: selected.color, startedAt: Date.now(), billable: selected.name !== 'Internal' })
+    const startedAt = Date.now()
+    setTimer({ task: resolvedTask, project: resolvedProject.name, color: resolvedProject.color, startedAt, firstStartedAt: startedAt, accumulatedSeconds: 0, paused: false, billable: resolvedProject.name !== 'Internal' })
     setTask('')
     notify('Timer started.')
+  }
+
+  function pauseTimer() {
+    if (!timer || timer.paused) return
+    const accumulatedSeconds = Number(timer.accumulatedSeconds || 0) + Math.max(0, Math.floor((Date.now() - timer.startedAt) / 1000))
+    setTimer(current => ({ ...current, accumulatedSeconds, paused: true }))
+    notify('Timer paused.')
+  }
+
+  function resumeTimer() {
+    if (!timer || !timer.paused) return
+    setTimer(current => ({ ...current, startedAt: Date.now(), paused: false }))
+    notify('Timer resumed.')
   }
 
   function stopTimer() {
     if (!timer) return
     const end = Date.now()
-    const seconds = Math.max(1, Math.floor((end - timer.startedAt) / 1000))
-    const startDate = new Date(timer.startedAt)
+    const seconds = Math.max(1, elapsed)
+    const startDate = new Date(timer.firstStartedAt || timer.startedAt)
     const endDate = new Date(end)
     const time = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
     setEntries(current => [{
@@ -155,25 +191,92 @@ function App() {
     notify(`Saved ${formatDuration(seconds)} to your time entries.`)
   }
 
+  function openManualEntry() {
+    // Start with clean fields every time the manual-entry window opens.
+    setEditingEntry(null)
+    setManualTask('')
+    setManualProject('')
+    setManualDate(localDateValue())
+    setManualStart('09:00')
+    setManualEnd('10:00')
+    setShowEntryModal(true)
+  }
+
+  function openEditEntry(entry) {
+    setEditingEntry(entry)
+    setManualTask(entry.task === 'Work session' ? '' : entry.task)
+    setManualProject(entry.project === 'General' ? '' : entry.project)
+    let dateValue = entry.dateISO || localDateValue()
+    if (entry.date === 'Yesterday' && !entry.dateISO) {
+      const yesterday = new Date()
+      yesterday.setDate(yesterday.getDate() - 1)
+      dateValue = localDateValue(yesterday)
+    } else if (entry.date !== 'Today' && entry.date !== 'Yesterday' && !entry.dateISO) {
+      const parsed = new Date(entry.date)
+      if (!Number.isNaN(parsed.getTime())) dateValue = localDateValue(parsed)
+    }
+    setManualDate(dateValue)
+    setManualStart(entry.start && /^\d{2}:\d{2}$/.test(entry.start) ? entry.start : '09:00')
+    setManualEnd(entry.end && /^\d{2}:\d{2}$/.test(entry.end) ? entry.end : '10:00')
+    setShowEntryModal(true)
+  }
+
   function addManualEntry(e) {
     e.preventDefault()
-    const hours = Number(manualHours)
-    const minutes = Number(manualMinutes)
-    if (!manualTask.trim() || !Number.isFinite(hours) || !Number.isFinite(minutes) || hours < 0 || minutes < 0 || minutes > 59 || hours + minutes / 60 <= 0) {
-      notify('Enter a task and a valid duration.')
+    const taskName = manualTask.trim()
+    const manualProjectName = manualProject.trim()
+    if (!taskName && !manualProjectName) {
+      notify('Enter a task description or a project name.')
       return
     }
-    const selected = projects.find(p => p.name === manualProject) || projects[0]
-    const seconds = Math.round(hours * 3600 + minutes * 60)
-    setEntries(current => [{
-      id: Date.now(), task: manualTask.trim(), project: selected.name, color: selected.color,
-      date: 'Today', start: 'Manual', end: '—', seconds, billable: selected.name !== 'Internal'
-    }, ...current])
+    if (!manualDate || !manualStart || !manualEnd) {
+      notify('Choose a date, start time and end time.')
+      return
+    }
+    const [startHour, startMinute] = manualStart.split(':').map(Number)
+    const [endHour, endMinute] = manualEnd.split(':').map(Number)
+    const startMinutes = startHour * 60 + startMinute
+    const endMinutes = endHour * 60 + endMinute
+    if (endMinutes <= startMinutes) {
+      notify('End time must be later than start time. Overnight entries can be added in a future update.')
+      return
+    }
+    let selected = manualProjectName
+      ? projects.find(p => p.name.toLowerCase() === manualProjectName.toLowerCase())
+      : projects.find(p => p.name.toLowerCase() === 'general')
+    if (!selected) {
+      const projectColors = ['#8B7CFF', '#31C48D', '#F5A94A', '#38BDF8', '#F472B6', '#A3E635']
+      selected = manualProjectName
+        ? { name: manualProjectName, color: projectColors[projects.length % projectColors.length], client: 'Custom project' }
+        : { name: 'General', color: '#64748B', client: 'Unassigned' }
+      setProjects(current => current.some(p => p.name.toLowerCase() === selected.name.toLowerCase()) ? current : [...current, selected])
+    }
+    const resolvedTask = taskName || 'Work session'
+    const seconds = (endMinutes - startMinutes) * 60
+    const startDate = new Date(`${manualDate}T${manualStart}:00`)
+    const endDate = new Date(`${manualDate}T${manualEnd}:00`)
+    const time = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+    const updatedEntry = {
+      ...(editingEntry || {}), id: editingEntry?.id || Date.now(),
+      task: resolvedTask, project: selected.name, color: selected.color,
+      date: dateDisplayLabel(manualDate), dateISO: manualDate,
+      start: time(startDate), end: time(endDate), seconds,
+      billable: selected.name !== 'Internal'
+    }
+    if (editingEntry) {
+      setEntries(current => current.map(entry => entry.id === editingEntry.id ? updatedEntry : entry))
+      notify('Time entry updated.')
+    } else {
+      setEntries(current => [updatedEntry, ...current])
+      notify('Manual time entry added.')
+    }
     setManualTask('')
-    setManualHours('1')
-    setManualMinutes('0')
+    setManualProject('')
+    setManualDate(localDateValue())
+    setManualStart('09:00')
+    setManualEnd('10:00')
+    setEditingEntry(null)
     setShowEntryModal(false)
-    notify('Manual time entry added.')
   }
 
   function deleteEntry(id) {
@@ -291,6 +394,10 @@ function App() {
         <div className="mx-auto max-w-[1500px] px-4 py-7 sm:px-7 lg:px-9">
           {activeNav === 'Projects' ? (
             <ProjectsPage projects={projects} entries={entries} onAdd={() => openProjectModal()} onEdit={openProjectModal} onDelete={deleteProject} />
+          ) : activeNav === 'Timesheet' ? (
+            <TimesheetPage entries={entries} onAdd={openManualEntry} onEdit={openEditEntry} onDelete={deleteEntry} />
+          ) : activeNav === 'Reports' ? (
+            <ReportsPage entries={entries} projects={projects} />
           ) : <>
           <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div><div className="mb-2 flex items-center gap-2 text-xs text-slate-500"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400"/> YOUR WORKSPACE</div><h1 className="text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Good morning, Jordan <span className="inline-block origin-bottom-right animate-[wave_1.8s_ease-in-out_infinite]">✦</span></h1><p className="mt-1.5 text-sm text-slate-500">Here's what's happening with your time today.</p></div>
@@ -306,12 +413,12 @@ function App() {
 
           <section className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_minmax(310px,.85fr)]">
             <div className="panel overflow-hidden">
-              <div className="flex items-center justify-between border-b border-white/[.06] px-5 py-4 sm:px-6"><div><h2 className="text-sm font-semibold text-slate-100">Time tracker</h2><p className="mt-1 text-xs text-slate-500">Capture what you're working on</p></div><span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${timer ? 'bg-emerald-400/10 text-emerald-300' : 'bg-slate-700/40 text-slate-500'}`}><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${timer ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}/>{timer ? 'TRACKING' : 'NOT TRACKING'}</span></div>
+              <div className="flex items-center justify-between border-b border-white/[.06] px-5 py-4 sm:px-6"><div><h2 className="text-sm font-semibold text-slate-100">Time tracker</h2><p className="mt-1 text-xs text-slate-500">Capture what you're working on</p></div><span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${timer ? (timer.paused ? 'bg-amber-400/10 text-amber-300' : 'bg-emerald-400/10 text-emerald-300') : 'bg-slate-700/40 text-slate-500'}`}><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${timer ? (timer.paused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse') : 'bg-slate-600'}`}/>{timer ? (timer.paused ? 'PAUSED' : 'TRACKING') : 'NOT TRACKING'}</span></div>
               <div className="p-5 sm:p-6">
                 <div className="grid gap-3 md:grid-cols-[1fr_190px]">
-                  <div className="relative"><label className="mb-2 block text-[11px] font-medium uppercase tracking-wider text-slate-500">What are you working on?</label><input value={task} onChange={e => setTask(e.target.value)} onKeyDown={e => e.key === 'Enter' && startTimer()} disabled={!!timer} placeholder={timer ? timer.task : 'e.g. Designing the new landing page'} className="field w-full" /></div>
+                  <div className="relative"><label className="mb-2 block text-[11px] font-medium uppercase tracking-wider text-slate-500">What are you working on? (optional)</label><input value={task} onChange={e => setTask(e.target.value)} onKeyDown={e => e.key === 'Enter' && startTimer()} disabled={!!timer} placeholder={timer ? timer.task : 'e.g. Designing the new landing page'} className="field w-full" /></div>
                   <div className="relative">
-                    <label htmlFor="timer-project" className="mb-2 block text-[11px] font-medium uppercase tracking-wider text-slate-500">Project</label>
+                    <label htmlFor="timer-project" className="mb-2 block text-[11px] font-medium uppercase tracking-wider text-slate-500">Project (optional)</label>
                     <div className="relative">
                       <input
                         id="timer-project"
@@ -358,9 +465,9 @@ function App() {
                 </div>
                 <div className="mt-7 flex flex-col items-center justify-between gap-5 rounded-xl border border-white/[.06] bg-[#0b1020] px-4 py-6 sm:flex-row sm:px-6">
                   <div><div className="text-[10px] font-semibold uppercase tracking-[.2em] text-slate-600">Elapsed time</div><div className="mt-2 font-mono text-4xl font-semibold tracking-tight text-white sm:text-[42px]">{formatDuration(elapsed)}</div><div className="mt-2 flex items-center gap-2 text-xs text-slate-500">{timer ? <><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"/>Timer is running</> : 'Ready when you are'}</div></div>
-                  {!timer ? <button onClick={startTimer} className="primary-btn flex w-full items-center justify-center gap-2 sm:w-auto"><Play size={16} fill="currentColor"/> Start timer</button> : <button onClick={stopTimer} className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-950/30 transition hover:bg-rose-400 sm:w-auto"><Square size={14} fill="currentColor"/> Stop timer</button>}
+                  {!timer ? <button onClick={startTimer} className="primary-btn flex w-full items-center justify-center gap-2 sm:w-auto"><Play size={16} fill="currentColor"/> Start timer</button> : <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">{timer.paused ? <button onClick={resumeTimer} className="primary-btn flex items-center justify-center gap-2"><Play size={15} fill="currentColor"/> Resume</button> : <button onClick={pauseTimer} className="secondary-btn flex items-center justify-center gap-2"><span className="inline-block h-3 w-3 rounded-sm bg-current"/> Pause</button>}<button onClick={stopTimer} className="flex items-center justify-center gap-2 rounded-xl bg-rose-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-950/30 transition hover:bg-rose-400"><Square size={14} fill="currentColor"/> Stop</button></div>}
                 </div>
-                <div className="mt-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck size={14} className="text-emerald-400"/> Your time is saved in this browser</div><button onClick={() => setShowEntryModal(true)} className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 hover:text-violet-200"><Plus size={14}/> Add time manually</button></div>
+                <div className="mt-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck size={14} className="text-emerald-400"/> Your time is saved in this browser</div><button onClick={openManualEntry} className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 hover:text-violet-200"><Plus size={14}/> Add time manually</button></div>
               </div>
             </div>
 
@@ -376,8 +483,8 @@ function App() {
 
           <section className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,.8fr)]">
             <div className="panel">
-              <div className="flex flex-col justify-between gap-3 border-b border-white/[.06] px-5 py-4 sm:flex-row sm:items-center sm:px-6"><div><h2 className="text-sm font-semibold text-slate-100">Recent time entries</h2><p className="mt-1 text-xs text-slate-500">A look at where your time went</p></div><div className="flex items-center gap-2"><select value={filter} onChange={e => setFilter(e.target.value)} className="field !w-auto !py-2 text-xs"><option>All</option>{projects.map(p => <option key={p.name}>{p.name}</option>)}</select><button onClick={() => setShowEntryModal(true)} className="secondary-btn whitespace-nowrap"><Plus size={14}/> Add entry</button></div></div>
-              <div className="overflow-x-auto"><table className="w-full min-w-[570px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-6 py-3">Description</th><th className="px-4 py-3">Project</th><th className="px-4 py-3">Time</th><th className="px-4 py-3 text-right">Duration</th><th className="px-5 py-3"></th></tr></thead><tbody>{visibleEntries.slice(0,5).map(entry => <tr key={entry.id} className="border-t border-white/[.045] transition hover:bg-white/[.02]"><td className="px-6 py-3.5"><div className="text-xs font-medium text-slate-200">{entry.task}</div><div className="mt-1 text-[10px] text-slate-600">{entry.date}</div></td><td className="px-4 py-3.5"><span className="inline-flex items-center gap-2 text-xs text-slate-400"><i className="h-2 w-2 rounded-full" style={{ background: entry.color }}/>{entry.project}</span></td><td className="px-4 py-3.5 text-xs text-slate-500">{entry.start} – {entry.end}</td><td className="px-4 py-3.5 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td><td className="px-5 py-3.5 text-right"><button onClick={() => deleteEntry(entry.id)} title="Delete entry" className="rounded-md p-1.5 text-slate-600 hover:bg-rose-500/10 hover:text-rose-300"><X size={14}/></button></td></tr>)}</tbody></table>{visibleEntries.length === 0 && <div className="px-6 py-10 text-center text-xs text-slate-500">No entries found for this project.</div>}</div>
+              <div className="flex flex-col justify-between gap-3 border-b border-white/[.06] px-5 py-4 sm:flex-row sm:items-center sm:px-6"><div><h2 className="text-sm font-semibold text-slate-100">Recent time entries</h2><p className="mt-1 text-xs text-slate-500">A look at where your time went</p></div><div className="flex items-center gap-2"><select value={filter} onChange={e => setFilter(e.target.value)} className="field !w-auto !py-2 text-xs"><option>All</option>{projects.map(p => <option key={p.name}>{p.name}</option>)}</select><button onClick={openManualEntry} className="secondary-btn whitespace-nowrap"><Plus size={14}/> Add entry</button></div></div>
+              <div className="overflow-x-auto"><table className="w-full min-w-[570px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-6 py-3">Description</th><th className="px-4 py-3">Project</th><th className="px-4 py-3">Time</th><th className="px-4 py-3 text-right">Duration</th><th className="px-5 py-3"></th></tr></thead><tbody>{visibleEntries.slice(0,5).map(entry => <tr key={entry.id} className="border-t border-white/[.045] transition hover:bg-white/[.02]"><td className="px-6 py-3.5"><div className="text-xs font-medium text-slate-200">{entry.task}</div><div className="mt-1 text-[10px] text-slate-600">{entry.date}</div></td><td className="px-4 py-3.5"><span className="inline-flex items-center gap-2 text-xs text-slate-400"><i className="h-2 w-2 rounded-full" style={{ background: entry.color }}/>{entry.project}</span></td><td className="px-4 py-3.5 text-xs text-slate-500">{entry.start} – {entry.end}</td><td className="px-4 py-3.5 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td><td className="px-5 py-3.5 text-right"><div className="flex justify-end gap-1"><button onClick={() => openEditEntry(entry)} title="Edit entry" className="rounded-md p-1.5 text-slate-600 hover:bg-violet-500/10 hover:text-violet-300"><Pencil size={14}/></button><button onClick={() => deleteEntry(entry.id)} title="Delete entry" className="rounded-md p-1.5 text-slate-600 hover:bg-rose-500/10 hover:text-rose-300"><X size={14}/></button></div></td></tr>)}</tbody></table>{visibleEntries.length === 0 && <div className="px-6 py-10 text-center text-xs text-slate-500">No entries found for this project.</div>}</div>
               <div className="flex items-center justify-between border-t border-white/[.06] px-6 py-3"><span className="text-[11px] text-slate-600">Showing {Math.min(visibleEntries.length, 5)} of {visibleEntries.length} entries</span><button onClick={() => setActiveNav('Timesheet')} className="text-xs font-medium text-violet-300 hover:text-violet-200">View timesheet <ArrowUpRight size={12} className="ml-1 inline"/></button></div>
             </div>
             <div className="panel p-5 sm:p-6">
@@ -397,8 +504,194 @@ function App() {
       </main>
 
       {showProjectModal && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><form onSubmit={saveProject} className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111827] p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h3 className="text-base font-semibold text-white">{editingProject ? 'Edit project' : 'Create project'}</h3><p className="mt-1 text-xs text-slate-500">Organize your work and track time by project.</p></div><button type="button" onClick={() => setShowProjectModal(false)} className="rounded-lg p-2 text-slate-500 hover:bg-white/5"><X size={18}/></button></div><label className="mb-2 block text-xs text-slate-400">Project name</label><input autoFocus value={projectNameInput} onChange={e => setProjectNameInput(e.target.value)} placeholder="e.g. Oracle AI Agent Development" className="field mb-4 w-full" maxLength={80}/><label className="mb-2 block text-xs text-slate-400">Client / workspace</label><input value={projectClientInput} onChange={e => setProjectClientInput(e.target.value)} placeholder="e.g. Internal or client name" className="field mb-4 w-full" maxLength={80}/><label className="mb-2 block text-xs text-slate-400">Project colour</label><div className="mb-6 flex flex-wrap gap-2">{['#8B7CFF','#31C48D','#F5A94A','#38BDF8','#F472B6','#A3E635'].map(color => <button key={color} type="button" onClick={() => setProjectColorInput(color)} aria-label={`Choose ${color}`} className={`h-8 w-8 rounded-full border-2 ${projectColorInput === color ? 'border-white scale-110' : 'border-transparent'}`} style={{backgroundColor:color}}/>)}</div><div className="flex justify-end gap-2"><button type="button" onClick={() => setShowProjectModal(false)} className="secondary-btn">Cancel</button><button type="submit" className="primary-btn">{editingProject ? 'Save changes' : 'Create project'}</button></div></form></div>}
-      {showEntryModal && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><form onSubmit={addManualEntry} className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111827] p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h3 className="text-base font-semibold text-white">Add time entry</h3><p className="mt-1 text-xs text-slate-500">Record time you've already spent.</p></div><button type="button" onClick={() => setShowEntryModal(false)} className="rounded-lg p-2 text-slate-500 hover:bg-white/5"><X size={18}/></button></div><label className="mb-2 block text-xs text-slate-400">Task description</label><input autoFocus value={manualTask} onChange={e => setManualTask(e.target.value)} placeholder="What did you work on?" className="field mb-4 w-full"/><label className="mb-2 block text-xs text-slate-400">Project</label><select value={manualProject} onChange={e => setManualProject(e.target.value)} className="field mb-4 w-full">{projects.map(p => <option key={p.name}>{p.name}</option>)}</select><label className="mb-2 block text-xs text-slate-400">Duration</label><div className="mb-6 grid grid-cols-2 gap-3"><div><input type="number" min="0" max="24" value={manualHours} onChange={e => setManualHours(e.target.value)} className="field w-full"/><span className="mt-1 block text-[10px] text-slate-600">Hours</span></div><div><input type="number" min="0" max="59" value={manualMinutes} onChange={e => setManualMinutes(e.target.value)} className="field w-full"/><span className="mt-1 block text-[10px] text-slate-600">Minutes</span></div></div><div className="flex justify-end gap-2"><button type="button" onClick={() => setShowEntryModal(false)} className="secondary-btn">Cancel</button><button type="submit" className="primary-btn">Save entry</button></div></form></div>}
+      {showEntryModal && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><form onSubmit={addManualEntry} className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111827] p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h3 className="text-base font-semibold text-white">{editingEntry ? 'Edit time entry' : 'Add time entry'}</h3><p className="mt-1 text-xs text-slate-500">{editingEntry ? 'Update the details of this time record.' : "Record time you've already spent."}</p></div><button type="button" onClick={() => { setShowEntryModal(false); setEditingEntry(null) }} className="rounded-lg p-2 text-slate-500 hover:bg-white/5"><X size={18}/></button></div><label className="mb-2 block text-xs text-slate-400">Task description <span className="text-slate-600">(optional)</span></label><input autoFocus value={manualTask} onChange={e => setManualTask(e.target.value)} placeholder="What did you work on?" className="field mb-4 w-full"/><label className="mb-2 block text-xs text-slate-400">Project <span className="text-slate-600">(optional)</span></label><input list="manual-project-options" value={manualProject} onChange={e => setManualProject(e.target.value)} placeholder="Choose or type a project name" className="field mb-1 w-full" maxLength={80}/><datalist id="manual-project-options">{projects.map(p => <option key={p.name} value={p.name}/>)}</datalist><p className="mb-4 text-[10px] text-slate-500">Both fields start blank. Enter either a task description or a project name; you do not need both.</p><div className="mb-4"><label className="mb-2 block text-xs text-slate-400">Date</label><input type="date" value={manualDate} onChange={e => setManualDate(e.target.value)} className="field w-full" max={localDateValue()}/></div><label className="mb-2 block text-xs text-slate-400">Working hours</label><div className="mb-3 grid grid-cols-2 gap-3"><div><label className="mb-1 block text-[10px] text-slate-500">Start time</label><input type="time" value={manualStart} onChange={e => setManualStart(e.target.value)} className="field w-full"/></div><div><label className="mb-1 block text-[10px] text-slate-500">End time</label><input type="time" value={manualEnd} onChange={e => setManualEnd(e.target.value)} className="field w-full"/></div></div><p className="mb-6 text-[10px] text-slate-500">Duration is calculated automatically from the start and end times.</p><div className="flex justify-end gap-2"><button type="button" onClick={() => { setShowEntryModal(false); setEditingEntry(null) }} className="secondary-btn">Cancel</button><button type="submit" className="primary-btn">{editingEntry ? 'Save changes' : 'Save entry'}</button></div></form></div>}
       {toast && <div className="fixed bottom-5 right-5 z-[60] flex items-center gap-2 rounded-xl border border-emerald-400/20 bg-[#13251f] px-4 py-3 text-xs font-medium text-emerald-200 shadow-2xl"><Check size={15}/>{toast}</div>}
+    </div>
+  )
+}
+
+
+function getEntryDateISO(entry) {
+  if (entry.dateISO && /^\d{4}-\d{2}-\d{2}$/.test(entry.dateISO)) return entry.dateISO
+  const today = new Date()
+  if (entry.date === 'Today') return localDateValue(today)
+  if (entry.date === 'Yesterday') {
+    const yesterday = new Date(today)
+    yesterday.setDate(yesterday.getDate() - 1)
+    return localDateValue(yesterday)
+  }
+  const parsed = new Date(entry.date)
+  return Number.isNaN(parsed.getTime()) ? '' : localDateValue(parsed)
+}
+
+function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {
+  const [weekOffset, setWeekOffset] = useState(0)
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const monday = new Date(today)
+  const day = (monday.getDay() + 6) % 7
+  monday.setDate(monday.getDate() - day + weekOffset * 7)
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(monday)
+    date.setDate(monday.getDate() + index)
+    return { date, iso: localDateValue(date), label: date.toLocaleDateString([], { weekday: 'short' }), fullLabel: date.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }) }
+  })
+  const weekEnd = days[6].date
+  const weekEntries = entries.filter(entry => {
+    const iso = getEntryDateISO(entry)
+    return iso && iso >= days[0].iso && iso <= days[6].iso
+  })
+  const totalSeconds = weekEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
+  const formatWeekRange = `${monday.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${weekEnd.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`
+  const isCurrentWeek = weekOffset === 0
+  return (
+    <div>
+      <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div><div className="mb-2 flex items-center gap-2 text-xs text-slate-500"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400"/> TIME TRACKING</div><h1 className="text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Timesheet</h1><p className="mt-1.5 text-sm text-slate-500">Review and manage your recorded hours by day and week.</p></div>
+        <button onClick={onAdd} className="primary-btn flex items-center justify-center gap-2"><Plus size={15}/> Add time entry</button>
+      </div>
+      <section className="mb-5 grid gap-4 sm:grid-cols-3">
+        <StatCard title="Total this week" value={formatHours(totalSeconds)} change="Recorded" icon={Clock3} tone="violet" note="across seven days"/>
+        <StatCard title="Time entries" value={String(weekEntries.length)} change="Saved" icon={ListChecks} tone="cyan" note="this week"/>
+        <StatCard title="Daily average" value={formatHours(totalSeconds / 7)} change="Average" icon={CalendarDays} tone="green" note="per calendar day"/>
+      </section>
+      <div className="panel overflow-hidden">
+        <div className="flex flex-col justify-between gap-3 border-b border-white/[.06] px-5 py-4 sm:flex-row sm:items-center sm:px-6">
+          <div><h2 className="text-sm font-semibold text-slate-100">Weekly overview</h2><p className="mt-1 text-xs text-slate-500">{formatWeekRange}</p></div>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setWeekOffset(value => value - 1)} className="secondary-btn !px-3 !py-2" aria-label="Previous week"><ArrowDownRight size={14} className="rotate-45"/></button>
+            <button onClick={() => setWeekOffset(0)} disabled={isCurrentWeek} className="secondary-btn !px-3 !py-2 disabled:cursor-not-allowed disabled:opacity-40">This week</button>
+            <button onClick={() => setWeekOffset(value => value + 1)} disabled={isCurrentWeek} className="secondary-btn !px-3 !py-2 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next week"><ArrowUpRight size={14} className="rotate-45"/></button>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4 lg:grid-cols-7 sm:p-5">
+          {days.map(dayItem => {
+            const dayEntries = weekEntries.filter(entry => getEntryDateISO(entry) === dayItem.iso)
+            const seconds = dayEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
+            const isToday = dayItem.iso === localDateValue(today)
+            return <div key={dayItem.iso} className={`rounded-xl border p-3 ${isToday ? 'border-violet-400/30 bg-violet-500/[.08]' : 'border-white/[.06] bg-white/[.02]'}`}>
+              <div className="flex items-center justify-between"><span className="text-[11px] font-medium text-slate-400">{dayItem.label}</span>{isToday && <span className="text-[9px] font-semibold uppercase text-violet-300">Today</span>}</div>
+              <div className="mt-1 text-xs text-slate-500">{dayItem.date.getDate()}</div>
+              <div className="mt-3 font-mono text-lg font-semibold text-slate-100">{formatHours(seconds)}</div>
+              <div className="mt-1 text-[10px] text-slate-600">{dayEntries.length} {dayEntries.length === 1 ? 'entry' : 'entries'}</div>
+              <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[.06]"><div className="h-full rounded-full bg-violet-400" style={{ width: `${Math.min(100, totalSeconds ? seconds / Math.max(...days.map(d => weekEntries.filter(e => getEntryDateISO(e) === d.iso).reduce((sum, e) => sum + Number(e.seconds || 0), 0)), 1) * 100 : 0)}%` }}/></div>
+            </div>
+          })}
+        </div>
+        <div className="border-t border-white/[.06] px-5 py-4 sm:px-6"><div className="mb-4 flex items-center justify-between"><div><h3 className="text-sm font-semibold text-slate-100">Time entries</h3><p className="mt-1 text-xs text-slate-500">Entries recorded during this week</p></div><span className="font-mono text-xs text-slate-400">{formatHours(totalSeconds)} total</span></div>
+          {weekEntries.length === 0 ? <div className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center"><CalendarDays size={24} className="mx-auto text-slate-600"/><p className="mt-2 text-xs text-slate-400">No time entries for this week</p><p className="mt-1 text-[10px] text-slate-600">Add a manual entry or start the timer to record your work.</p></div> : (
+            <div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-3 py-3">Date</th><th className="px-3 py-3">Description</th><th className="px-3 py-3">Project</th><th className="px-3 py-3">Time</th><th className="px-3 py-3 text-right">Duration</th><th className="px-3 py-3"/></tr></thead><tbody>{[...weekEntries].sort((a,b) => `${getEntryDateISO(b)}${b.start || ''}`.localeCompare(`${getEntryDateISO(a)}${a.start || ''}`)).map(entry => <tr key={entry.id} className="border-t border-white/[.045] hover:bg-white/[.02]"><td className="px-3 py-3 text-xs text-slate-400">{new Date(`${getEntryDateISO(entry)}T00:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric' })}</td><td className="px-3 py-3 text-xs font-medium text-slate-200">{entry.task || 'Work session'}</td><td className="px-3 py-3"><span className="inline-flex items-center gap-2 text-xs text-slate-400"><i className="h-2 w-2 rounded-full" style={{ background: entry.color || '#64748B' }}/>{entry.project || 'General'}</span></td><td className="px-3 py-3 text-xs text-slate-500">{entry.start || '—'} – {entry.end || '—'}</td><td className="px-3 py-3 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td><td className="px-3 py-3"><div className="flex justify-end gap-1"><button onClick={() => onEdit(entry)} title="Edit entry" className="rounded-md p-1.5 text-slate-500 hover:bg-violet-500/10 hover:text-violet-300"><Pencil size={14}/></button><button onClick={() => onDelete(entry.id)} title="Delete entry" className="rounded-md p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300"><Trash2 size={14}/></button></div></td></tr>)}</tbody></table></div>
+          )}
+        </div>
+      </div>
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600"><span>Timesheet totals are calculated from your saved time entries.</span><span>Data is stored in this browser.</span></div>
+    </div>
+  )
+}
+
+
+function ReportsPage({ entries, projects }) {
+  const today = new Date()
+  const defaultEnd = localDateValue(today)
+  const defaultStartDate = new Date(today)
+  defaultStartDate.setDate(defaultStartDate.getDate() - 29)
+  const [startDate, setStartDate] = useState(localDateValue(defaultStartDate))
+  const [endDate, setEndDate] = useState(defaultEnd)
+  const [projectFilter, setProjectFilter] = useState('All')
+
+  const filteredEntries = useMemo(() => entries.filter(entry => {
+    const date = getEntryDateISO(entry)
+    const inRange = date && date >= startDate && date <= endDate
+    const inProject = projectFilter === 'All' || (entry.project || 'General') === projectFilter
+    return inRange && inProject
+  }), [entries, startDate, endDate, projectFilter])
+
+  const totalSeconds = filteredEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
+  const activeDays = new Set(filteredEntries.map(getEntryDateISO)).size
+  const averageSeconds = activeDays ? totalSeconds / activeDays : 0
+  const dailyMap = new Map()
+  filteredEntries.forEach(entry => {
+    const date = getEntryDateISO(entry)
+    dailyMap.set(date, (dailyMap.get(date) || 0) + Number(entry.seconds || 0))
+  })
+  const dailyData = [...dailyMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, seconds]) => ({
+    day: new Date(`${date}T00:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+    hours: Number((seconds / 3600).toFixed(2)),
+  }))
+  const projectMap = new Map()
+  filteredEntries.forEach(entry => {
+    const name = entry.project || 'General'
+    projectMap.set(name, (projectMap.get(name) || 0) + Number(entry.seconds || 0))
+  })
+  const projectData = [...projectMap.entries()].sort((a, b) => b[1] - a[1])
+  const maxProjectSeconds = Math.max(1, ...projectData.map(item => item[1]))
+
+  function exportCsv() {
+    const rows = [
+      ['Date', 'Task description', 'Project', 'Start time', 'End time', 'Duration (hours)'],
+      ...filteredEntries.map(entry => [getEntryDateISO(entry), entry.task || 'Work session', entry.project || 'General', entry.start || '', entry.end || '', (Number(entry.seconds || 0) / 3600).toFixed(2)])
+    ]
+    const csv = rows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `timeflow-report-${startDate}-to-${endDate}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  function setPreset(days) {
+    const end = new Date()
+    const start = new Date()
+    start.setDate(start.getDate() - (days - 1))
+    setStartDate(localDateValue(start))
+    setEndDate(localDateValue(end))
+  }
+
+  const invalidRange = startDate && endDate && startDate > endDate
+  return (
+    <div>
+      <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div><div className="mb-2 flex items-center gap-2 text-xs text-slate-500"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400"/> WORKSPACE INSIGHTS</div><h1 className="text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Reports & Analytics</h1><p className="mt-1.5 text-sm text-slate-500">Understand where your time goes using your saved time entries.</p></div>
+        <button onClick={exportCsv} disabled={invalidRange || filteredEntries.length === 0} className="primary-btn flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-40"><Download size={15}/> Export CSV</button>
+      </div>
+
+      <section className="panel mb-5 p-4 sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-slate-100">Report filters</h2><div className="flex flex-wrap gap-2"><button onClick={() => setPreset(7)} className="secondary-btn !px-3 !py-1.5 text-[11px]">Last 7 days</button><button onClick={() => setPreset(30)} className="secondary-btn !px-3 !py-1.5 text-[11px]">Last 30 days</button><button onClick={() => setPreset(90)} className="secondary-btn !px-3 !py-1.5 text-[11px]">Last 90 days</button></div></div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div><label className="mb-1.5 block text-[11px] text-slate-500">From date</label><input type="date" value={startDate} max={endDate || undefined} onChange={event => setStartDate(event.target.value)} className="field w-full"/></div>
+          <div><label className="mb-1.5 block text-[11px] text-slate-500">To date</label><input type="date" value={endDate} min={startDate || undefined} onChange={event => setEndDate(event.target.value)} className="field w-full"/></div>
+          <div><label className="mb-1.5 block text-[11px] text-slate-500">Project</label><select value={projectFilter} onChange={event => setProjectFilter(event.target.value)} className="field w-full"><option value="All">All projects</option>{projects.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}<option value="General">General</option></select></div>
+        </div>
+        {invalidRange && <p className="mt-2 text-xs text-rose-300">The start date must be before or equal to the end date.</p>}
+      </section>
+
+      <section className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard title="Total tracked time" value={formatHours(totalSeconds)} change="Selected range" icon={Clock3} tone="violet" note="based on saved entries"/>
+        <StatCard title="Time entries" value={String(filteredEntries.length)} change="Records" icon={ListChecks} tone="cyan" note="in this date range"/>
+        <StatCard title="Projects worked on" value={String(projectData.length)} change="Projects" icon={FolderKanban} tone="green" note="with recorded time"/>
+        <StatCard title="Daily average" value={formatHours(averageSeconds)} change="Active days" icon={CalendarDays} tone="amber" note="average per day with activity"/>
+      </section>
+
+      <section className="mb-5 grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(300px,.85fr)]">
+        <div className="panel p-5 sm:p-6">
+          <div className="mb-5"><h2 className="text-sm font-semibold text-slate-100">Daily tracked hours</h2><p className="mt-1 text-xs text-slate-500">Hours recorded on each date in the selected range</p></div>
+          {dailyData.length === 0 ? <div className="grid h-[260px] place-items-center text-xs text-slate-500">No activity found for this date range.</div> : <div className="h-[260px] w-full"><ResponsiveContainer width="100%" height="100%"><AreaChart data={dailyData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}><defs><linearGradient id="reportHoursGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8B7CFF" stopOpacity={0.35}/><stop offset="95%" stopColor="#8B7CFF" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="rgba(148,163,184,.10)" vertical={false}/><XAxis dataKey="day" tick={{ fill: '#64748b', fontSize: 10 }} axisLine={false} tickLine={false}/><YAxis tick={{ fill: '#64748b', fontSize: 10 }} axisLine={false} tickLine={false}/><Tooltip contentStyle={{ background: '#111827', border: '1px solid rgba(148,163,184,.18)', borderRadius: 10, color: '#e2e8f0' }} formatter={value => [`${value}h`, 'Tracked']}/><Area type="monotone" dataKey="hours" stroke="#a78bfa" strokeWidth={2} fill="url(#reportHoursGradient)"/></AreaChart></ResponsiveContainer></div>}
+        </div>
+        <div className="panel p-5 sm:p-6">
+          <div className="mb-5"><h2 className="text-sm font-semibold text-slate-100">Time by project</h2><p className="mt-1 text-xs text-slate-500">Project totals for the selected range</p></div>
+          {projectData.length === 0 ? <div className="py-12 text-center text-xs text-slate-500">No project activity found.</div> : <div className="space-y-5">{projectData.map(([name, seconds]) => <div key={name}><div className="mb-2 flex items-center justify-between gap-3"><span className="truncate text-xs text-slate-300">{name}</span><span className="shrink-0 font-mono text-xs text-slate-400">{formatHours(seconds)}</span></div><div className="h-2 overflow-hidden rounded-full bg-white/[.06]"><div className="h-full rounded-full bg-violet-400" style={{ width: `${seconds / maxProjectSeconds * 100}%` }}/></div></div>)}</div>}
+        </div>
+      </section>
+
+      <section className="panel overflow-hidden">
+        <div className="flex items-center justify-between border-b border-white/[.06] px-5 py-4 sm:px-6"><div><h2 className="text-sm font-semibold text-slate-100">Detailed time records</h2><p className="mt-1 text-xs text-slate-500">{filteredEntries.length} entries included in this report</p></div><span className="font-mono text-xs text-slate-400">{formatHours(totalSeconds)} total</span></div>
+        {filteredEntries.length === 0 ? <div className="px-5 py-12 text-center text-xs text-slate-500">No entries match these filters.</div> : <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-5 py-3">Date</th><th className="px-5 py-3">Task</th><th className="px-5 py-3">Project</th><th className="px-5 py-3">Time</th><th className="px-5 py-3 text-right">Duration</th></tr></thead><tbody>{[...filteredEntries].sort((a, b) => `${getEntryDateISO(b)}${b.start || ''}`.localeCompare(`${getEntryDateISO(a)}${a.start || ''}`)).map(entry => <tr key={entry.id} className="border-t border-white/[.045] hover:bg-white/[.02]"><td className="px-5 py-3 text-xs text-slate-400">{new Date(`${getEntryDateISO(entry)}T00:00:00`).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}</td><td className="px-5 py-3 text-xs text-slate-200">{entry.task || 'Work session'}</td><td className="px-5 py-3 text-xs text-slate-400">{entry.project || 'General'}</td><td className="px-5 py-3 text-xs text-slate-500">{entry.start || '—'} – {entry.end || '—'}</td><td className="px-5 py-3 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td></tr>)}</tbody></table></div>}
+      </section>
+      <div className="mt-4 text-[10px] text-slate-600">Reports use your saved browser time entries. Export creates a CSV file that can be opened in Excel.</div>
     </div>
   )
 }
