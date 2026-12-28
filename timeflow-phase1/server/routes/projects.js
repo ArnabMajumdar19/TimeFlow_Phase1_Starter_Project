@@ -1,0 +1,170 @@
+
+const express = require("express");
+const router = express.Router();
+const pool = require("../db");
+
+// Temporary development user
+const DEV_USER_ID = Number(process.env.DEV_USER_ID || 1);
+
+// GET: Display active projects
+router.get("/", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, name, is_active, created_at
+       FROM projects
+       WHERE user_id = $1 AND is_active = TRUE
+       ORDER BY created_at DESC`,
+      [DEV_USER_ID]
+    );
+
+    res.json(result.rows);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Failed to fetch projects" });
+  }
+});
+
+// POST: Create a project
+router.post("/", async (req, res) => {
+  try {
+    const name = req.body.name?.trim();
+
+    if (!name) {
+      return res.status(400).json({
+        message: "Project name is required"
+      });
+    }
+
+    if (name.length > 200) {
+      return res.status(400).json({
+        message: "Project name cannot exceed 200 characters"
+      });
+    }
+
+    // Check whether this project already exists
+    const existing = await pool.query(
+      `SELECT id, name, is_active
+       FROM projects
+       WHERE user_id = $1 AND LOWER(name) = LOWER($2)`,
+      [DEV_USER_ID, name]
+    );
+
+    if (existing.rows.length > 0) {
+      const project = existing.rows[0];
+
+      // Reactivate an existing inactive project
+      const updated = await pool.query(
+        `UPDATE projects
+         SET is_active = TRUE, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND user_id = $2
+         RETURNING *`,
+        [project.id, DEV_USER_ID]
+      );
+
+      return res.json({
+        message: "Existing project activated",
+        project: updated.rows[0]
+      });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO projects (user_id, name)
+       VALUES ($1, $2)
+       RETURNING *`,
+      [DEV_USER_ID, name]
+    );
+
+    res.status(201).json({
+      message: "Project created successfully",
+      project: result.rows[0]
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Failed to create project" });
+  }
+});
+
+// PUT: Update project name
+router.put("/:id", async (req, res) => {
+  try {
+    const projectId = Number(req.params.id);
+    const name = req.body.name?.trim();
+
+    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+      return res.status(400).json({
+        message: "Invalid project ID"
+      });
+    }
+
+    if (!name || name.length > 200) {
+      return res.status(400).json({
+        message: "A valid project name is required"
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE projects
+       SET name = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND user_id = $3 AND is_active = TRUE
+       RETURNING *`,
+      [name, projectId, DEV_USER_ID]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        message: "Project not found"
+      });
+    }
+
+    res.json({
+      message: "Project updated successfully",
+      project: result.rows[0]
+    });
+  } catch (error) {
+    if (error.code === "23505") {
+      return res.status(409).json({
+        message: "A project with this name already exists"
+      });
+    }
+
+    console.error(error);
+    res.status(500).json({ message: "Failed to update project" });
+  }
+});
+
+// DELETE: Soft-delete a project
+router.delete("/:id", async (req, res) => {
+  try {
+    const projectId = Number(req.params.id);
+
+    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+      return res.status(400).json({
+        message: "Invalid project ID"
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE projects
+       SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1 AND user_id = $2 AND is_active = TRUE
+       RETURNING id, name`,
+      [projectId, DEV_USER_ID]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        message: "Active project not found"
+      });
+    }
+
+    res.json({
+      message: "Project deactivated successfully. Database record preserved.",
+      project: result.rows[0]
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Failed to deactivate project" });
+  }
+});
+
+module.exports = router;

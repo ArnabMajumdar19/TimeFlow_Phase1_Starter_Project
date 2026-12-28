@@ -4,6 +4,7 @@ const cors = require("cors");
 require("dotenv").config();
 
 const pool = require("./db");
+const projectRoutes = require("./routes/projects");
 
 const app = express();
 
@@ -18,7 +19,7 @@ app.get("/", (req, res) => {
   });
 });
 
-// Database connection test API
+// Database connection test
 app.get("/api/test-db", async (req, res) => {
   try {
     const result = await pool.query(
@@ -31,15 +32,17 @@ app.get("/api/test-db", async (req, res) => {
       status: "success"
     });
   } catch (error) {
-    console.error("Database connection failed:", error.message);
+    console.error(error.message);
 
     res.status(500).json({
       message: "Database connection failed",
-      error: error.message,
       status: "error"
     });
   }
 });
+
+// Project APIs
+app.use("/api/projects", projectRoutes);
 
 const PORT = process.env.PORT || 5000;
 
