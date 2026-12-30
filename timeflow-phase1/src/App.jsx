@@ -11,25 +11,6 @@ import {
 } from 'recharts'
 import { api } from './services/api'
 
-const starterEntries = [
-  { id: 1, task: 'Design system exploration', project: 'Website redesign', color: '#8B7CFF', date: 'Today', start: '09:10', end: '10:40', seconds: 5400, billable: true },
-  { id: 2, task: 'API endpoint planning', project: 'Mobile app', color: '#31C48D', date: 'Today', start: '10:55', end: '12:10', seconds: 4500, billable: true },
-  { id: 3, task: 'Team stand-up & notes', project: 'Internal', color: '#F5A94A', date: 'Today', start: '13:00', end: '13:30', seconds: 1800, billable: false },
-  { id: 4, task: 'Research competitor flows', project: 'Website redesign', color: '#8B7CFF', date: 'Yesterday', start: '15:00', end: '16:25', seconds: 5100, billable: true },
-]
-
-const starterProjects = [
-  { name: 'Website redesign', color: '#8B7CFF', client: 'Acme Studio' },
-  { name: 'Mobile app', color: '#31C48D', client: 'Northstar Labs' },
-  { name: 'Internal', color: '#F5A94A', client: 'TimeFlow' },
-]
-
-const chartData = [
-  { day: 'Mon', hours: 5.4 }, { day: 'Tue', hours: 7.2 }, { day: 'Wed', hours: 6.1 },
-  { day: 'Thu', hours: 8.0 }, { day: 'Fri', hours: 5.8 }, { day: 'Sat', hours: 2.4 },
-  { day: 'Sun', hours: 0.8 },
-]
-
 const navItems = [
   { label: 'Workspace', items: [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Time tracker', icon: Timer }, { label: 'Timesheet', icon: CalendarDays }, { label: 'Projects', icon: FolderKanban }, { label: 'Reports', icon: BarChart3 }] },
   { label: 'Manage', items: [{ label: 'Team', icon: Users }, { label: 'Settings', icon: Settings }] },
@@ -63,15 +44,6 @@ function dateDisplayLabel(dateValue) {
   if (localDateValue(selected) === localDateValue(yesterday)) return 'Yesterday'
   return selected.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
 }
-function readSaved(key, fallback) {
-  try {
-    const value = localStorage.getItem(key)
-    return value ? JSON.parse(value) : fallback
-  } catch {
-    return fallback
-  }
-}
-
 const projectPalette = ['#8B7CFF', '#31C48D', '#F5A94A', '#38BDF8', '#F472B6', '#A3E635']
 
 function projectColor(id) {
@@ -115,10 +87,6 @@ function mapActiveTimer(row, projectList = []) {
     accumulatedSeconds: Number(row.duration_seconds || 0),
     paused: row.timer_status === 'paused',
   }
-}
-
-function toIsoDateTime(date, time) {
-  return new Date(`${date}T${time}:00`).toISOString()
 }
 
 function App() {
@@ -178,8 +146,32 @@ function App() {
 
 
   const elapsed = timer ? (Number(timer.accumulatedSeconds || 0) + (timer.paused ? 0 : Math.max(0, Math.floor((now - timer.startedAt) / 1000)))) : 0
-  const todaySeconds = entries.filter(e => e.date === 'Today').reduce((sum, e) => sum + e.seconds, 0) + elapsed
-  const weekSeconds = 35 * 3600 + 42 * 60 + 18 + (timer ? elapsed : 0)
+  const todayISO = localDateValue()
+  const todaySeconds = entries.filter(e => getEntryDateISO(e) === todayISO).reduce((sum, e) => sum + Number(e.seconds || 0), 0)
+    + (timer && localDateValue(new Date(timer.firstStartedAt)) === todayISO ? elapsed : 0)
+  const currentWeekStart = new Date()
+  currentWeekStart.setHours(0, 0, 0, 0)
+  currentWeekStart.setDate(currentWeekStart.getDate() - ((currentWeekStart.getDay() + 6) % 7))
+  const currentWeekStartISO = localDateValue(currentWeekStart)
+  const currentWeekEnd = new Date(currentWeekStart)
+  currentWeekEnd.setDate(currentWeekEnd.getDate() + 6)
+  const currentWeekEndISO = localDateValue(currentWeekEnd)
+  const currentWeekEntries = entries.filter(entry => {
+    const date = getEntryDateISO(entry)
+    return date && date >= currentWeekStartISO && date <= currentWeekEndISO
+  })
+  const weekSeconds = currentWeekEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
+    + (timer && localDateValue(new Date(timer.firstStartedAt)) >= currentWeekStartISO && localDateValue(new Date(timer.firstStartedAt)) <= currentWeekEndISO ? elapsed : 0)
+  const weeklyActivityData = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(currentWeekStart)
+    date.setDate(currentWeekStart.getDate() + index)
+    const iso = localDateValue(date)
+    const seconds = currentWeekEntries.filter(entry => getEntryDateISO(entry) === iso)
+      .reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
+      + (timer && localDateValue(new Date(timer.firstStartedAt)) === iso ? elapsed : 0)
+    return { day: date.toLocaleDateString([], { weekday: 'short' }), hours: Number((seconds / 3600).toFixed(2)) }
+  })
+  const weeklyAverageSeconds = weekSeconds / 7
   const projectBreakdown = useMemo(() => {
     const totals = projects.map(item => {
       const savedSeconds = entries
@@ -532,7 +524,7 @@ function App() {
             <StatCard title="Tracked today" value={formatDuration(todaySeconds)} change="+12.8%" icon={Clock3} tone="violet" note="vs. yesterday"/>
             <StatCard title="This week" value={formatHours(weekSeconds)} change="+8.2%" icon={CalendarDays} tone="cyan" note="vs. last week"/>
             <StatCard title="Active projects" value={String(projects.length)} change="Projects" icon={FolderKanban} tone="green" note="in this workspace"/>
-            <StatCard title="Focus score" value="86%" change="+5.4%" icon={Activity} tone="amber" note="great momentum"/>
+            <StatCard title="Time entries" value={String(entries.length)} change="Saved" icon={Activity} tone="amber" note="completed database records"/>
           </section>
 
           <section className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_minmax(310px,.85fr)]">
@@ -597,11 +589,11 @@ function App() {
 
             <div className="panel p-5 sm:p-6">
               <div className="flex items-start justify-between"><div><h2 className="text-sm font-semibold text-slate-100">Weekly activity</h2><p className="mt-1 text-xs text-slate-500">Your tracked hours this week</p></div><button className="rounded-lg p-1.5 text-slate-500 hover:bg-white/5"><Ellipsis size={18}/></button></div>
-              <div className="mt-5 flex items-end gap-2"><span className="text-3xl font-semibold tracking-tight text-white">35.7</span><span className="pb-1 text-xs text-slate-500">hours</span><span className="mb-1 ml-auto flex items-center gap-1 text-[11px] font-medium text-emerald-400"><ArrowUpRight size={13}/> 8.2%</span></div>
+              <div className="mt-5 flex items-end gap-2"><span className="text-3xl font-semibold tracking-tight text-white">{(weekSeconds / 3600).toFixed(1)}</span><span className="pb-1 text-xs text-slate-500">hours</span><span className="mb-1 ml-auto flex items-center gap-1 text-[11px] font-medium text-emerald-400"><ArrowUpRight size={13}/> 8.2%</span></div>
               <div className="mt-2 h-[164px] w-full">
-                <ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 10, right: 2, left: -25, bottom: 0 }}><defs><linearGradient id="hoursFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8B7CFF" stopOpacity={0.35}/><stop offset="100%" stopColor="#8B7CFF" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="#ffffff" strokeOpacity={0.06} vertical={false}/><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} dy={9}/><YAxis axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} tickFormatter={v => `${v}h`}/><Tooltip contentStyle={{ background: '#151c2e', border: '1px solid #29334a', borderRadius: 10, color: '#e2e8f0', fontSize: 12 }} formatter={v => [`${v} hours`, 'Tracked']}/><Area type="monotone" dataKey="hours" stroke="#9B8CFF" strokeWidth={2.5} fill="url(#hoursFill)" activeDot={{ r: 5, fill: '#B5A8FF', stroke: '#151c2e', strokeWidth: 3 }}/></AreaChart></ResponsiveContainer>
+                <ResponsiveContainer width="100%" height="100%"><AreaChart data={weeklyActivityData} margin={{ top: 10, right: 2, left: -25, bottom: 0 }}><defs><linearGradient id="hoursFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8B7CFF" stopOpacity={0.35}/><stop offset="100%" stopColor="#8B7CFF" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="#ffffff" strokeOpacity={0.06} vertical={false}/><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} dy={9}/><YAxis axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} tickFormatter={v => `${v}h`}/><Tooltip contentStyle={{ background: '#151c2e', border: '1px solid #29334a', borderRadius: 10, color: '#e2e8f0', fontSize: 12 }} formatter={v => [`${v} hours`, 'Tracked']}/><Area type="monotone" dataKey="hours" stroke="#9B8CFF" strokeWidth={2.5} fill="url(#hoursFill)" activeDot={{ r: 5, fill: '#B5A8FF', stroke: '#151c2e', strokeWidth: 3 }}/></AreaChart></ResponsiveContainer>
               </div>
-              <div className="mt-2 flex items-center justify-between border-t border-white/[.06] pt-4 text-xs"><span className="text-slate-500">Daily average</span><span className="font-semibold text-slate-200">5h 06m</span></div>
+              <div className="mt-2 flex items-center justify-between border-t border-white/[.06] pt-4 text-xs"><span className="text-slate-500">Daily average</span><span className="font-semibold text-slate-200">{formatDuration(weeklyAverageSeconds)}</span></div>
             </div>
           </section>
 
@@ -650,6 +642,7 @@ function getEntryDateISO(entry) {
 
 function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {
   const [weekOffset, setWeekOffset] = useState(0)
+  const [selectedDayISO, setSelectedDayISO] = useState(null)
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const monday = new Date(today)
@@ -666,6 +659,10 @@ function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {
     return iso && iso >= days[0].iso && iso <= days[6].iso
   })
   const totalSeconds = weekEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
+  const selectedDayEntries = selectedDayISO
+    ? weekEntries.filter(entry => getEntryDateISO(entry) === selectedDayISO)
+    : weekEntries
+  const selectedDay = days.find(item => item.iso === selectedDayISO)
   const formatWeekRange = `${monday.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${weekEnd.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`
   const isCurrentWeek = weekOffset === 0
   return (
@@ -683,9 +680,9 @@ function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {
         <div className="flex flex-col justify-between gap-3 border-b border-white/[.06] px-5 py-4 sm:flex-row sm:items-center sm:px-6">
           <div><h2 className="text-sm font-semibold text-slate-100">Weekly overview</h2><p className="mt-1 text-xs text-slate-500">{formatWeekRange}</p></div>
           <div className="flex items-center gap-2">
-            <button onClick={() => setWeekOffset(value => value - 1)} className="secondary-btn !px-3 !py-2" aria-label="Previous week"><ArrowDownRight size={14} className="rotate-45"/></button>
-            <button onClick={() => setWeekOffset(0)} disabled={isCurrentWeek} className="secondary-btn !px-3 !py-2 disabled:cursor-not-allowed disabled:opacity-40">This week</button>
-            <button onClick={() => setWeekOffset(value => value + 1)} disabled={isCurrentWeek} className="secondary-btn !px-3 !py-2 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next week"><ArrowUpRight size={14} className="rotate-45"/></button>
+            <button onClick={() => { setWeekOffset(value => value - 1); setSelectedDayISO(null) }} className="secondary-btn !px-3 !py-2" aria-label="Previous week"><ArrowDownRight size={14} className="rotate-45"/></button>
+            <button onClick={() => { setWeekOffset(0); setSelectedDayISO(null) }} disabled={isCurrentWeek} className="secondary-btn !px-3 !py-2 disabled:cursor-not-allowed disabled:opacity-40">This week</button>
+            <button onClick={() => { setWeekOffset(value => value + 1); setSelectedDayISO(null) }} disabled={isCurrentWeek} className="secondary-btn !px-3 !py-2 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next week"><ArrowUpRight size={14} className="rotate-45"/></button>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4 lg:grid-cols-7 sm:p-5">
@@ -693,18 +690,18 @@ function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {
             const dayEntries = weekEntries.filter(entry => getEntryDateISO(entry) === dayItem.iso)
             const seconds = dayEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0)
             const isToday = dayItem.iso === localDateValue(today)
-            return <div key={dayItem.iso} className={`rounded-xl border p-3 ${isToday ? 'border-violet-400/30 bg-violet-500/[.08]' : 'border-white/[.06] bg-white/[.02]'}`}>
+            return <button type="button" key={dayItem.iso} onClick={() => setSelectedDayISO(current => current === dayItem.iso ? null : dayItem.iso)} aria-pressed={selectedDayISO === dayItem.iso} className={`w-full rounded-xl border p-3 text-left transition hover:border-violet-400/30 ${selectedDayISO === dayItem.iso ? 'border-violet-400/50 bg-violet-500/[.12]' : isToday ? 'border-violet-400/30 bg-violet-500/[.08]' : 'border-white/[.06] bg-white/[.02]'}`}>
               <div className="flex items-center justify-between"><span className="text-[11px] font-medium text-slate-400">{dayItem.label}</span>{isToday && <span className="text-[9px] font-semibold uppercase text-violet-300">Today</span>}</div>
               <div className="mt-1 text-xs text-slate-500">{dayItem.date.getDate()}</div>
               <div className="mt-3 font-mono text-lg font-semibold text-slate-100">{formatHours(seconds)}</div>
               <div className="mt-1 text-[10px] text-slate-600">{dayEntries.length} {dayEntries.length === 1 ? 'entry' : 'entries'}</div>
               <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[.06]"><div className="h-full rounded-full bg-violet-400" style={{ width: `${Math.min(100, totalSeconds ? seconds / Math.max(...days.map(d => weekEntries.filter(e => getEntryDateISO(e) === d.iso).reduce((sum, e) => sum + Number(e.seconds || 0), 0)), 1) * 100 : 0)}%` }}/></div>
-            </div>
+            </button>
           })}
         </div>
-        <div className="border-t border-white/[.06] px-5 py-4 sm:px-6"><div className="mb-4 flex items-center justify-between"><div><h3 className="text-sm font-semibold text-slate-100">Time entries</h3><p className="mt-1 text-xs text-slate-500">Entries recorded during this week</p></div><span className="font-mono text-xs text-slate-400">{formatHours(totalSeconds)} total</span></div>
-          {weekEntries.length === 0 ? <div className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center"><CalendarDays size={24} className="mx-auto text-slate-600"/><p className="mt-2 text-xs text-slate-400">No time entries for this week</p><p className="mt-1 text-[10px] text-slate-600">Add a manual entry or start the timer to record your work.</p></div> : (
-            <div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-3 py-3">Date</th><th className="px-3 py-3">Description</th><th className="px-3 py-3">Project</th><th className="px-3 py-3">Time</th><th className="px-3 py-3 text-right">Duration</th><th className="px-3 py-3"/></tr></thead><tbody>{[...weekEntries].sort((a,b) => `${getEntryDateISO(b)}${b.start || ''}`.localeCompare(`${getEntryDateISO(a)}${a.start || ''}`)).map(entry => <tr key={entry.id} className="border-t border-white/[.045] hover:bg-white/[.02]"><td className="px-3 py-3 text-xs text-slate-400">{new Date(`${getEntryDateISO(entry)}T00:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric' })}</td><td className="px-3 py-3 text-xs font-medium text-slate-200">{entry.task || 'Work session'}</td><td className="px-3 py-3"><span className="inline-flex items-center gap-2 text-xs text-slate-400"><i className="h-2 w-2 rounded-full" style={{ background: entry.color || '#64748B' }}/>{entry.project || 'General'}</span></td><td className="px-3 py-3 text-xs text-slate-500">{entry.start || '—'} – {entry.end || '—'}</td><td className="px-3 py-3 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td><td className="px-3 py-3"><div className="flex justify-end gap-1"><button onClick={() => onEdit(entry)} title="Edit entry" className="rounded-md p-1.5 text-slate-500 hover:bg-violet-500/10 hover:text-violet-300"><Pencil size={14}/></button><button onClick={() => onDelete(entry.id)} title="Delete entry" className="rounded-md p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300"><Trash2 size={14}/></button></div></td></tr>)}</tbody></table></div>
+        <div className="border-t border-white/[.06] px-5 py-4 sm:px-6"><div className="mb-4 flex items-center justify-between"><div><h3 className="text-sm font-semibold text-slate-100">{selectedDay ? `Time entries · ${selectedDay.fullLabel}` : 'Time entries'}</h3><p className="mt-1 text-xs text-slate-500">{selectedDay ? 'Entries recorded on the selected day' : 'Entries recorded during this week'}</p></div><div className="flex items-center gap-3"><span className="font-mono text-xs text-slate-400">{formatHours(selectedDay ? selectedDayEntries.reduce((sum, entry) => sum + Number(entry.seconds || 0), 0) : totalSeconds)} total</span>{selectedDay && <button onClick={() => setSelectedDayISO(null)} className="text-[10px] text-violet-300 hover:text-violet-200">Show week</button>}</div></div>
+          {selectedDayEntries.length === 0 ? <div className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center"><CalendarDays size={24} className="mx-auto text-slate-600"/><p className="mt-2 text-xs text-slate-400">{selectedDay ? 'No time entries for this day' : 'No time entries for this week'}</p><p className="mt-1 text-[10px] text-slate-600">Add a manual entry or start the timer to record your work.</p></div> : (
+            <div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-3 py-3">Date</th><th className="px-3 py-3">Description</th><th className="px-3 py-3">Project</th><th className="px-3 py-3">Time</th><th className="px-3 py-3 text-right">Duration</th><th className="px-3 py-3"/></tr></thead><tbody>{[...selectedDayEntries].sort((a,b) => `${getEntryDateISO(b)}${b.start || ''}`.localeCompare(`${getEntryDateISO(a)}${a.start || ''}`)).map(entry => <tr key={entry.id} className="border-t border-white/[.045] hover:bg-white/[.02]"><td className="px-3 py-3 text-xs text-slate-400">{new Date(`${getEntryDateISO(entry)}T00:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric' })}</td><td className="px-3 py-3 text-xs font-medium text-slate-200">{entry.task || 'Work session'}</td><td className="px-3 py-3"><span className="inline-flex items-center gap-2 text-xs text-slate-400"><i className="h-2 w-2 rounded-full" style={{ background: entry.color || '#64748B' }}/>{entry.project || 'General'}</span></td><td className="px-3 py-3 text-xs text-slate-500">{entry.start || '—'} – {entry.end || '—'}</td><td className="px-3 py-3 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td><td className="px-3 py-3"><div className="flex justify-end gap-1"><button onClick={() => onEdit(entry)} title="Edit entry" className="rounded-md p-1.5 text-slate-500 hover:bg-violet-500/10 hover:text-violet-300"><Pencil size={14}/></button><button onClick={() => onDelete(entry.id)} title="Delete entry" className="rounded-md p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300"><Trash2 size={14}/></button></div></td></tr>)}</tbody></table></div>
           )}
         </div>
       </div>
