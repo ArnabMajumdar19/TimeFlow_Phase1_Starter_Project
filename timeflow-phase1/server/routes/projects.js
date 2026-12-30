@@ -84,16 +84,17 @@ router.post("/", async (req, res) => {
   }
 });
 
-// PUT: Update project name
+// PUT: Update project name and keep existing time-entry snapshots in sync
 router.put("/:id", async (req, res) => {
+  const client = await pool.connect();
+  let transactionStarted = false;
+
   try {
     const projectId = Number(req.params.id);
     const name = req.body.name?.trim();
 
     if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return res.status(400).json({
-        message: "Invalid project ID"
-      });
+      return res.status(400).json({ message: "Invalid project ID" });
     }
 
     if (!name || name.length > 200) {
@@ -102,7 +103,10 @@ router.put("/:id", async (req, res) => {
       });
     }
 
-    const result = await pool.query(
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const result = await client.query(
       `UPDATE projects
        SET name = $1, updated_at = CURRENT_TIMESTAMP
        WHERE id = $2 AND user_id = $3 AND is_active = TRUE
@@ -111,16 +115,34 @@ router.put("/:id", async (req, res) => {
     );
 
     if (result.rows.length === 0) {
-      return res.status(404).json({
-        message: "Project not found"
-      });
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return res.status(404).json({ message: "Project not found" });
     }
+
+    // Keep historical entries displaying the renamed project.
+    await client.query(
+      `UPDATE time_entries
+       SET project_name_snapshot = $1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE project_id = $2
+         AND user_id = $3
+         AND is_deleted = FALSE`,
+      [name, projectId, DEV_USER_ID]
+    );
+
+    await client.query("COMMIT");
+    transactionStarted = false;
 
     res.json({
       message: "Project updated successfully",
       project: result.rows[0]
     });
   } catch (error) {
+    if (transactionStarted) {
+      await client.query("ROLLBACK");
+    }
+
     if (error.code === "23505") {
       return res.status(409).json({
         message: "A project with this name already exists"
@@ -129,6 +151,8 @@ router.put("/:id", async (req, res) => {
 
     console.error(error);
     res.status(500).json({ message: "Failed to update project" });
+  } finally {
+    client.release();
   }
 });
 

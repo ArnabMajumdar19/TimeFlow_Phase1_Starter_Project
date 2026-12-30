@@ -9,6 +9,7 @@ import {
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts'
+import { api } from './services/api'
 
 const starterEntries = [
   { id: 1, task: 'Design system exploration', project: 'Website redesign', color: '#8B7CFF', date: 'Today', start: '09:10', end: '10:40', seconds: 5400, billable: true },
@@ -71,11 +72,61 @@ function readSaved(key, fallback) {
   }
 }
 
+const projectPalette = ['#8B7CFF', '#31C48D', '#F5A94A', '#38BDF8', '#F472B6', '#A3E635']
+
+function projectColor(id) {
+  return projectPalette[Math.abs(Number(id) || 0) % projectPalette.length]
+}
+
+function mapProject(row) {
+  return { id: Number(row.id), name: row.name, color: projectColor(row.id), client: 'No client' }
+}
+
+function mapTimeEntry(row, projectList = []) {
+  const projectName = row.project_name_snapshot || 'General'
+  const startDate = row.start_time ? new Date(row.start_time) : new Date()
+  const endDate = row.end_time ? new Date(row.end_time) : null
+  const dateISO = localDateValue(startDate)
+  return {
+    id: Number(row.id),
+    task: row.description || 'Work session',
+    project: projectName,
+    color: projectList.find(item => item.name === projectName)?.color || '#64748B',
+    date: dateDisplayLabel(dateISO),
+    dateISO,
+    start: startDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
+    end: endDate ? endDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+    seconds: Number(row.duration_seconds || 0),
+  }
+}
+
+function mapActiveTimer(row, projectList = []) {
+  if (!row) return null
+  const projectName = row.project_name_snapshot || 'General'
+  const startedAt = row.last_resumed_at ? new Date(row.last_resumed_at).getTime() : Date.now()
+  const firstStartedAt = row.start_time ? new Date(row.start_time).getTime() : startedAt
+  return {
+    id: Number(row.id),
+    task: row.description || 'Work session',
+    project: projectName,
+    color: projectList.find(item => item.name === projectName)?.color || '#64748B',
+    startedAt,
+    firstStartedAt,
+    accumulatedSeconds: Number(row.duration_seconds || 0),
+    paused: row.timer_status === 'paused',
+  }
+}
+
+function toIsoDateTime(date, time) {
+  return new Date(`${date}T${time}:00`).toISOString()
+}
+
 function App() {
   const [activeNav, setActiveNav] = useState('Overview')
-  const [entries, setEntries] = useState(() => readSaved('timeflow.entries', starterEntries))
-  const [projects, setProjects] = useState(() => readSaved('timeflow.projects', starterProjects))
-  const [timer, setTimer] = useState(() => readSaved('timeflow.timer', null))
+  const [entries, setEntries] = useState([])
+  const [projects, setProjects] = useState([])
+  const [dataLoading, setDataLoading] = useState(true)
+  const [timer, setTimer] = useState(null)
   const [now, setNow] = useState(Date.now())
   const [task, setTask] = useState('')
   const [project, setProject] = useState('')
@@ -101,9 +152,30 @@ function App() {
     return () => window.clearInterval(id)
   }, [])
 
-  useEffect(() => localStorage.setItem('timeflow.entries', JSON.stringify(entries)), [entries])
-  useEffect(() => localStorage.setItem('timeflow.projects', JSON.stringify(projects)), [projects])
-  useEffect(() => localStorage.setItem('timeflow.timer', JSON.stringify(timer)), [timer])
+  useEffect(() => {
+    let cancelled = false
+    async function loadDatabaseData() {
+      try {
+        const [projectRows, entryRows, activeTimerResult] = await Promise.all([
+          api.getProjects(),
+          api.getTimeEntries(),
+          api.getActiveTimer(),
+        ])
+        if (cancelled) return
+        const loadedProjects = projectRows.map(mapProject)
+        setProjects(loadedProjects)
+        setEntries(entryRows.map(row => mapTimeEntry(row, loadedProjects)))
+        setTimer(mapActiveTimer(activeTimerResult.timer, loadedProjects))
+      } catch (error) {
+        if (!cancelled) notify(`Could not load database data: ${error.message}`)
+      } finally {
+        if (!cancelled) setDataLoading(false)
+      }
+    }
+    loadDatabaseData()
+    return () => { cancelled = true }
+  }, [])
+
 
   const elapsed = timer ? (Number(timer.accumulatedSeconds || 0) + (timer.paused ? 0 : Math.max(0, Math.floor((now - timer.startedAt) / 1000)))) : 0
   const todaySeconds = entries.filter(e => e.date === 'Today').reduce((sum, e) => sum + e.seconds, 0) + elapsed
@@ -126,7 +198,7 @@ function App() {
     window.setTimeout(() => setToast(''), 2600)
   }
 
-  function startTimer() {
+  async function startTimer() {
     if (timer) {
       notify('A timer is already running. Stop it before starting another.')
       return
@@ -139,56 +211,72 @@ function App() {
       return
     }
 
-    // A project is optional. If only a task is supplied, save it under General.
     let selected = projectName
       ? projects.find(p => p.name.toLowerCase() === projectName.toLowerCase())
       : null
+
     if (projectName && !selected) {
-      const projectColors = ['#8B7CFF', '#31C48D', '#F5A94A', '#38BDF8', '#F472B6', '#A3E635']
-      selected = {
-        name: projectName,
-        color: projectColors[projects.length % projectColors.length],
-        client: 'Custom project'
+      try {
+        const result = await api.createProject(projectName)
+        selected = mapProject(result.project)
+        setProjects(current => current.some(item => item.id === selected.id) ? current : [...current, selected])
+      } catch (error) {
+        notify(`Could not create project: ${error.message}`)
+        return
       }
-      setProjects(current => [...current, selected])
     }
+
     const resolvedProject = selected || { name: 'General', color: '#64748B', client: 'Unassigned' }
     const resolvedTask = taskName || 'Work session'
 
-    if (projectName) setProject(resolvedProject.name)
-    setShowProjectMenu(false)
-    const startedAt = Date.now()
-    setTimer({ task: resolvedTask, project: resolvedProject.name, color: resolvedProject.color, startedAt, firstStartedAt: startedAt, accumulatedSeconds: 0, paused: false, billable: resolvedProject.name !== 'Internal' })
-    setTask('')
-    notify('Timer started.')
+    try {
+      const result = await api.startTimer({
+        project_name: resolvedProject.name === 'General' ? null : resolvedProject.name,
+        description: resolvedTask,
+      })
+      setTimer(mapActiveTimer(result.timer, projects))
+      if (projectName) setProject(resolvedProject.name)
+      setShowProjectMenu(false)
+      setTask('')
+      notify('Timer started and saved to PostgreSQL.')
+    } catch (error) {
+      notify(`Could not start timer: ${error.message}`)
+    }
   }
 
-  function pauseTimer() {
+  async function pauseTimer() {
     if (!timer || timer.paused) return
-    const accumulatedSeconds = Number(timer.accumulatedSeconds || 0) + Math.max(0, Math.floor((Date.now() - timer.startedAt) / 1000))
-    setTimer(current => ({ ...current, accumulatedSeconds, paused: true }))
-    notify('Timer paused.')
+    try {
+      const result = await api.pauseTimer(timer.id)
+      setTimer(mapActiveTimer(result.timer, projects))
+      notify('Timer paused and saved to PostgreSQL.')
+    } catch (error) {
+      notify(`Could not pause timer: ${error.message}`)
+    }
   }
 
-  function resumeTimer() {
+  async function resumeTimer() {
     if (!timer || !timer.paused) return
-    setTimer(current => ({ ...current, startedAt: Date.now(), paused: false }))
-    notify('Timer resumed.')
+    try {
+      const result = await api.resumeTimer(timer.id)
+      setTimer(mapActiveTimer(result.timer, projects))
+      notify('Timer resumed.')
+    } catch (error) {
+      notify(`Could not resume timer: ${error.message}`)
+    }
   }
 
-  function stopTimer() {
+  async function stopTimer() {
     if (!timer) return
-    const end = Date.now()
-    const seconds = Math.max(1, elapsed)
-    const startDate = new Date(timer.firstStartedAt || timer.startedAt)
-    const endDate = new Date(end)
-    const time = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
-    setEntries(current => [{
-      id: Date.now(), task: timer.task, project: timer.project, color: timer.color,
-      date: 'Today', start: time(startDate), end: time(endDate), seconds, billable: timer.billable
-    }, ...current])
-    setTimer(null)
-    notify(`Saved ${formatDuration(seconds)} to your time entries.`)
+    try {
+      const result = await api.stopTimer(timer.id)
+      const seconds = Number(result.entry.duration_seconds || 0)
+      setEntries(current => [mapTimeEntry(result.entry, projects), ...current])
+      setTimer(null)
+      notify(`Saved ${formatDuration(seconds)} to your time entries.`)
+    } catch (error) {
+      notify(`Could not stop timer: ${error.message}`)
+    }
   }
 
   function openManualEntry() {
@@ -221,7 +309,7 @@ function App() {
     setShowEntryModal(true)
   }
 
-  function addManualEntry(e) {
+  async function addManualEntry(e) {
     e.preventDefault()
     const taskName = manualTask.trim()
     const manualProjectName = manualProject.trim()
@@ -249,26 +337,43 @@ function App() {
       selected = manualProjectName
         ? { name: manualProjectName, color: projectColors[projects.length % projectColors.length], client: 'Custom project' }
         : { name: 'General', color: '#64748B', client: 'Unassigned' }
-      setProjects(current => current.some(p => p.name.toLowerCase() === selected.name.toLowerCase()) ? current : [...current, selected])
+      if (manualProjectName) {
+        try {
+          const result = await api.createProject(manualProjectName)
+          selected = mapProject(result.project)
+          setProjects(current => current.some(p => p.id === selected.id) ? current : [...current, selected])
+        } catch (error) {
+          notify(`Could not create project: ${error.message}`)
+          return
+        }
+      } else {
+        selected = { name: 'General', color: '#64748B', client: 'Unassigned' }
+      }
     }
     const resolvedTask = taskName || 'Work session'
     const seconds = (endMinutes - startMinutes) * 60
     const startDate = new Date(`${manualDate}T${manualStart}:00`)
     const endDate = new Date(`${manualDate}T${manualEnd}:00`)
-    const time = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
-    const updatedEntry = {
-      ...(editingEntry || {}), id: editingEntry?.id || Date.now(),
-      task: resolvedTask, project: selected.name, color: selected.color,
-      date: dateDisplayLabel(manualDate), dateISO: manualDate,
-      start: time(startDate), end: time(endDate), seconds,
-      billable: selected.name !== 'Internal'
+    const payload = {
+      project_name: selected.name === 'General' ? null : selected.name,
+      description: resolvedTask,
+      start_time: startDate.toISOString(),
+      end_time: endDate.toISOString(),
+      duration_seconds: seconds,
     }
-    if (editingEntry) {
-      setEntries(current => current.map(entry => entry.id === editingEntry.id ? updatedEntry : entry))
-      notify('Time entry updated.')
-    } else {
-      setEntries(current => [updatedEntry, ...current])
-      notify('Manual time entry added.')
+    try {
+      if (editingEntry) {
+        const result = await api.updateTimeEntry(editingEntry.id, payload)
+        setEntries(current => current.map(entry => entry.id === editingEntry.id ? mapTimeEntry(result.entry, projects) : entry))
+        notify('Time entry updated.')
+      } else {
+        const result = await api.createTimeEntry(payload)
+        setEntries(current => [mapTimeEntry(result.entry, projects), ...current])
+        notify('Manual time entry added.')
+      }
+    } catch (error) {
+      notify(`Could not save time entry: ${error.message}`)
+      return
     }
     setManualTask('')
     setManualProject('')
@@ -279,9 +384,14 @@ function App() {
     setShowEntryModal(false)
   }
 
-  function deleteEntry(id) {
-    setEntries(current => current.filter(entry => entry.id !== id))
-    notify('Time entry deleted.')
+  async function deleteEntry(id) {
+    try {
+      await api.deleteTimeEntry(id)
+      setEntries(current => current.filter(entry => entry.id !== id))
+      notify('Time entry deleted.')
+    } catch (error) {
+      notify(`Could not delete time entry: ${error.message}`)
+    }
   }
 
   function openProjectModal(projectToEdit = null) {
@@ -292,7 +402,7 @@ function App() {
     setShowProjectModal(true)
   }
 
-  function saveProject(e) {
+  async function saveProject(e) {
     e.preventDefault()
     const name = projectNameInput.trim()
     if (!name) {
@@ -305,38 +415,51 @@ function App() {
       return
     }
 
-    if (editingProject) {
-      const oldName = editingProject.name
-      const updated = { ...editingProject, name, client: projectClientInput.trim() || 'No client', color: projectColorInput }
-      setProjects(current => current.map(p => p.name === oldName ? updated : p))
-      setEntries(current => current.map(entry => entry.project === oldName ? { ...entry, project: name, color: projectColorInput } : entry))
-      if (timer?.project === oldName) setTimer(current => current ? { ...current, project: name, color: projectColorInput } : current)
-      if (project === oldName) setProject(name)
-      if (manualProject === oldName) setManualProject(name)
-      if (filter === oldName) setFilter(name)
-      notify('Project updated.')
-    } else {
-      setProjects(current => [...current, { name, client: projectClientInput.trim() || 'No client', color: projectColorInput }])
-      setProject(name)
-      setManualProject(name)
-      notify('Project created.')
+    try {
+      if (editingProject) {
+        const oldName = editingProject.name
+        const result = await api.updateProject(editingProject.id, name)
+        const updated = { ...mapProject(result.project), client: projectClientInput.trim() || 'No client', color: projectColorInput }
+        setProjects(current => current.map(p => p.id === editingProject.id ? updated : p))
+        setEntries(current => current.map(entry => entry.project === oldName ? { ...entry, project: name, color: projectColorInput } : entry))
+        if (timer?.project === oldName) setTimer(current => current ? { ...current, project: name, color: projectColorInput } : current)
+        if (project === oldName) setProject(name)
+        if (manualProject === oldName) setManualProject(name)
+        if (filter === oldName) setFilter(name)
+        notify('Project updated.')
+      } else {
+        const result = await api.createProject(name)
+        const created = { ...mapProject(result.project), client: projectClientInput.trim() || 'No client', color: projectColorInput }
+        setProjects(current => current.some(item => item.id === created.id) ? current : [...current, created])
+        setProject(name)
+        setManualProject(name)
+        notify('Project created.')
+      }
+    } catch (error) {
+      notify(`Could not save project: ${error.message}`)
+      return
     }
     setShowProjectModal(false)
     setEditingProject(null)
   }
 
-  function deleteProject(projectToDelete) {
+  async function deleteProject(projectToDelete) {
     if (timer?.project === projectToDelete.name) {
       notify('Stop the timer for this project before deleting it.')
       return
     }
     if (!window.confirm(`Delete "${projectToDelete.name}"? Existing time entries will be kept.`)) return
-    setProjects(current => current.filter(p => p.name !== projectToDelete.name))
-    if (project === projectToDelete.name) setProject(projects.find(p => p.name !== projectToDelete.name)?.name || '')
-    if (manualProject === projectToDelete.name) setManualProject(projects.find(p => p.name !== projectToDelete.name)?.name || '')
-    if (filter === projectToDelete.name) setFilter('All')
-    setShowProjectMenu(true)
-    notify('Project deleted. Existing time entries were kept.')
+    try {
+      await api.deleteProject(projectToDelete.id)
+      setProjects(current => current.filter(p => p.id !== projectToDelete.id))
+      if (project === projectToDelete.name) setProject('')
+      if (manualProject === projectToDelete.name) setManualProject('')
+      if (filter === projectToDelete.name) setFilter('All')
+      setShowProjectMenu(true)
+      notify('Project deleted. Existing time entries were kept.')
+    } catch (error) {
+      notify(`Could not delete project: ${error.message}`)
+    }
   }
 
   const navContent = (
@@ -392,6 +515,7 @@ function App() {
         </header>
 
         <div className="mx-auto max-w-[1500px] px-4 py-7 sm:px-7 lg:px-9">
+          {dataLoading && <div className="mb-4 text-xs text-slate-500">Loading projects and time entries from PostgreSQL…</div>}
           {activeNav === 'Projects' ? (
             <ProjectsPage projects={projects} entries={entries} onAdd={() => openProjectModal()} onEdit={openProjectModal} onDelete={deleteProject} />
           ) : activeNav === 'Timesheet' ? (
@@ -467,7 +591,7 @@ function App() {
                   <div><div className="text-[10px] font-semibold uppercase tracking-[.2em] text-slate-600">Elapsed time</div><div className="mt-2 font-mono text-4xl font-semibold tracking-tight text-white sm:text-[42px]">{formatDuration(elapsed)}</div><div className="mt-2 flex items-center gap-2 text-xs text-slate-500">{timer ? <><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"/>Timer is running</> : 'Ready when you are'}</div></div>
                   {!timer ? <button onClick={startTimer} className="primary-btn flex w-full items-center justify-center gap-2 sm:w-auto"><Play size={16} fill="currentColor"/> Start timer</button> : <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">{timer.paused ? <button onClick={resumeTimer} className="primary-btn flex items-center justify-center gap-2"><Play size={15} fill="currentColor"/> Resume</button> : <button onClick={pauseTimer} className="secondary-btn flex items-center justify-center gap-2"><span className="inline-block h-3 w-3 rounded-sm bg-current"/> Pause</button>}<button onClick={stopTimer} className="flex items-center justify-center gap-2 rounded-xl bg-rose-500 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-950/30 transition hover:bg-rose-400"><Square size={14} fill="currentColor"/> Stop</button></div>}
                 </div>
-                <div className="mt-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck size={14} className="text-emerald-400"/> Your time is saved in this browser</div><button onClick={openManualEntry} className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 hover:text-violet-200"><Plus size={14}/> Add time manually</button></div>
+                <div className="mt-4 flex items-center justify-between"><div className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck size={14} className="text-emerald-400"/> Your time is saved in PostgreSQL</div><button onClick={openManualEntry} className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 hover:text-violet-200"><Plus size={14}/> Add time manually</button></div>
               </div>
             </div>
 
@@ -584,7 +708,7 @@ function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {
           )}
         </div>
       </div>
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600"><span>Timesheet totals are calculated from your saved time entries.</span><span>Data is stored in this browser.</span></div>
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600"><span>Timesheet totals are calculated from your saved time entries.</span><span>Data is stored in PostgreSQL.</span></div>
     </div>
   )
 }
@@ -691,7 +815,7 @@ function ReportsPage({ entries, projects }) {
         <div className="flex items-center justify-between border-b border-white/[.06] px-5 py-4 sm:px-6"><div><h2 className="text-sm font-semibold text-slate-100">Detailed time records</h2><p className="mt-1 text-xs text-slate-500">{filteredEntries.length} entries included in this report</p></div><span className="font-mono text-xs text-slate-400">{formatHours(totalSeconds)} total</span></div>
         {filteredEntries.length === 0 ? <div className="px-5 py-12 text-center text-xs text-slate-500">No entries match these filters.</div> : <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-600"><th className="px-5 py-3">Date</th><th className="px-5 py-3">Task</th><th className="px-5 py-3">Project</th><th className="px-5 py-3">Time</th><th className="px-5 py-3 text-right">Duration</th></tr></thead><tbody>{[...filteredEntries].sort((a, b) => `${getEntryDateISO(b)}${b.start || ''}`.localeCompare(`${getEntryDateISO(a)}${a.start || ''}`)).map(entry => <tr key={entry.id} className="border-t border-white/[.045] hover:bg-white/[.02]"><td className="px-5 py-3 text-xs text-slate-400">{new Date(`${getEntryDateISO(entry)}T00:00:00`).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}</td><td className="px-5 py-3 text-xs text-slate-200">{entry.task || 'Work session'}</td><td className="px-5 py-3 text-xs text-slate-400">{entry.project || 'General'}</td><td className="px-5 py-3 text-xs text-slate-500">{entry.start || '—'} – {entry.end || '—'}</td><td className="px-5 py-3 text-right font-mono text-xs text-slate-300">{formatDuration(entry.seconds)}</td></tr>)}</tbody></table></div>}
       </section>
-      <div className="mt-4 text-[10px] text-slate-600">Reports use your saved browser time entries. Export creates a CSV file that can be opened in Excel.</div>
+      <div className="mt-4 text-[10px] text-slate-600">Reports use your saved database time entries. Export creates a CSV file that can be opened in Excel.</div>
     </div>
   )
 }
