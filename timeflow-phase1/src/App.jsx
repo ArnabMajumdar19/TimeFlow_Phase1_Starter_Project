@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, CalendarDays,
-  Check, ChevronDown, CircleHelp, Clock3, Command, CreditCard, Download,
+  Check, CalendarCheck, ChevronDown, CircleHelp, Clock3, Command, CreditCard, Download,
   Ellipsis, FolderKanban, LayoutDashboard, ListChecks, Menu, MoreHorizontal,
   Pencil, Play, Plus, Search, Settings, ShieldCheck, Square, Timer, Trash2, FolderPlus,
   TrendingUp, Users, X, Zap
@@ -10,9 +10,10 @@ import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts'
 import { api } from './services/api'
+import { LogIn, LogOut, RefreshCw } from 'lucide-react'
 
 const navItems = [
-  { label: 'Workspace', items: [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Time tracker', icon: Timer }, { label: 'Timesheet', icon: CalendarDays }, { label: 'Projects', icon: FolderKanban }, { label: 'Reports', icon: BarChart3 }] },
+  { label: 'Workspace', items: [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Time tracker', icon: Timer }, { label: 'Timesheet', icon: CalendarDays }, { label: 'Projects', icon: FolderKanban }, { label: 'Reports', icon: BarChart3 }, { label: 'Attendance', icon: CalendarCheck }] },
   { label: 'Manage', items: [{ label: 'Team', icon: Users }, { label: 'Settings', icon: Settings }] },
 ]
 
@@ -514,6 +515,8 @@ function App() {
             <TimesheetPage entries={entries} onAdd={openManualEntry} onEdit={openEditEntry} onDelete={deleteEntry} />
           ) : activeNav === 'Reports' ? (
             <ReportsPage entries={entries} projects={projects} />
+          ) : activeNav === 'Attendance' ? (
+            <AttendancePage />
           ) : <>
           <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div><div className="mb-2 flex items-center gap-2 text-xs text-slate-500"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400"/> YOUR WORKSPACE</div><h1 className="text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Good morning, Jordan <span className="inline-block origin-bottom-right animate-[wave_1.8s_ease-in-out_infinite]">✦</span></h1><p className="mt-1.5 text-sm text-slate-500">Here's what's happening with your time today.</p></div>
@@ -638,6 +641,189 @@ function getEntryDateISO(entry) {
   }
   const parsed = new Date(entry.date)
   return Number.isNaN(parsed.getTime()) ? '' : localDateValue(parsed)
+}
+
+
+function AttendancePage() {
+  const [today, setToday] = useState(null)
+  const [history, setHistory] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [processing, setProcessing] = useState(false)
+  const [now, setNow] = useState(Date.now())
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [manualDate, setManualDate] = useState(() => localDateValue())
+  const [manualCheckIn, setManualCheckIn] = useState('09:00')
+  const [manualCheckOut, setManualCheckOut] = useState('18:00')
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1))
+  const [selectedDate, setSelectedDate] = useState(() => localDateValue())
+
+  async function loadAttendance() {
+    try {
+      const result = await api.getAttendance()
+      setToday(result.today || null)
+      setHistory(result.history || [])
+      setError('')
+    } catch (err) {
+      setError(err.message || 'Could not load attendance.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadAttendance()
+    const interval = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(interval)
+  }, [])
+
+  const isCheckedIn = Boolean(today?.check_in && !today?.check_out)
+  const totalSeconds = today
+    ? Number(today.total_seconds || 0) + (isCheckedIn
+      ? Math.max(0, Math.floor((now - new Date(today.check_in).getTime()) / 1000))
+      : 0)
+    : 0
+
+  function formatAttendanceTime(value) {
+    if (!value) return '—'
+    return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })
+  }
+  function formatAttendanceDate(value) {
+    if (!value) return '—'
+    const date = new Date(`${String(value).slice(0, 10)}T00:00:00`)
+    return date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+  }
+  function dateKey(value) {
+    return String(value || '').slice(0, 10)
+  }
+
+  const attendanceByDate = useMemo(() => {
+    const map = new Map()
+    history.forEach(item => map.set(dateKey(item.attendance_date), item))
+    return map
+  }, [history])
+  const attendedDates = [...attendanceByDate.keys()].filter(Boolean).sort()
+  const currentStreak = useMemo(() => {
+    const attended = new Set(attendedDates)
+    let cursor = new Date()
+    const todayKey = localDateValue(cursor)
+    if (!attended.has(todayKey)) cursor.setDate(cursor.getDate() - 1)
+    let count = 0
+    while (attended.has(localDateValue(cursor))) {
+      count += 1
+      cursor.setDate(cursor.getDate() - 1)
+    }
+    return count
+  }, [history, now])
+  const longestStreak = useMemo(() => {
+    let longest = 0
+    let run = 0
+    let previous = null
+    attendedDates.forEach(key => {
+      const current = new Date(`${key}T00:00:00`)
+      if (previous) {
+        const gap = Math.round((current - previous) / 86400000)
+        run = gap === 1 ? run + 1 : 1
+      } else run = 1
+      longest = Math.max(longest, run)
+      previous = current
+    })
+    return longest
+  }, [history])
+
+  const monthStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1)
+  const monthDayOffset = (monthStart.getDay() + 6) % 7
+  const monthDays = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate()
+  const calendarCells = [...Array(monthDayOffset).fill(null), ...Array.from({ length: monthDays }, (_, i) => i + 1)]
+  while (calendarCells.length % 7) calendarCells.push(null)
+  const selectedRecord = attendanceByDate.get(selectedDate)
+
+  async function handleAttendanceAction(action) {
+    setProcessing(true); setError(''); setMessage('')
+    try {
+      const result = action === 'check-in' ? await api.checkIn() : await api.checkOut()
+      setMessage(result.message || (action === 'check-in' ? 'Check-in successful.' : 'Check-out successful.'))
+      await loadAttendance()
+    } catch (err) { setError(err.message || 'Attendance action failed.') }
+    finally { setProcessing(false) }
+  }
+
+  async function saveManualAttendance(event) {
+    event.preventDefault()
+    setProcessing(true); setError(''); setMessage('')
+    try {
+      const result = await api.saveManualAttendance({
+        attendance_date: manualDate,
+        check_in: manualCheckIn,
+        check_out: manualCheckOut,
+      })
+      setMessage(result.message || 'Manual attendance saved successfully.')
+      setSelectedDate(manualDate)
+      setCalendarMonth(new Date(`${manualDate}T00:00:00`))
+      await loadAttendance()
+    } catch (err) { setError(err.message || 'Could not save manual attendance.') }
+    finally { setProcessing(false) }
+  }
+
+  if (loading) return <div className="panel p-8 text-sm text-slate-400">Loading attendance records...</div>
+
+  return (
+    <div>
+      <div className="mb-7">
+        <div className="mb-2 flex items-center gap-2 text-xs text-slate-500"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> WORKSPACE MANAGEMENT</div>
+        <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Attendance Management</h1>
+        <p className="mt-1.5 text-sm text-slate-500">Record attendance manually or use live check-in and check-out.</p>
+      </div>
+      {error && <div className="mb-4 rounded-xl border border-rose-500/20 bg-rose-500/10 p-3 text-sm text-rose-300">{error}</div>}
+      {message && <div className="mb-4 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-300">{message}</div>}
+
+      <section className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="panel p-5"><div className="flex items-center justify-between"><span className="text-xs text-slate-500">Today's status</span><CalendarCheck size={19} className="text-violet-300" /></div><div className="mt-4 text-xl font-semibold text-white">{isCheckedIn ? 'Checked In' : today?.check_out ? 'Checked Out' : 'Not Checked In'}</div><p className="mt-2 text-xs text-slate-500">{today?.check_in ? `Check-in: ${formatAttendanceTime(today.check_in)}` : 'No check-in recorded today'}</p></div>
+        <div className="panel p-5"><div className="flex items-center justify-between"><span className="text-xs text-slate-500">Working duration</span><Clock3 size={19} className="text-cyan-300" /></div><div className="mt-4 font-mono text-2xl font-semibold text-white">{formatDuration(totalSeconds)}</div><p className="mt-2 text-xs text-slate-500">{isCheckedIn ? 'Live working-hours counter' : "Today's recorded time"}</p></div>
+        <div className="panel p-5"><div className="flex items-center justify-between"><span className="text-xs text-slate-500">Current attendance streak</span><Activity size={19} className="text-amber-300" /></div><div className="mt-4 text-xl font-semibold text-white">{currentStreak} {currentStreak === 1 ? 'day' : 'days'}</div><p className="mt-2 text-xs text-slate-500">Longest streak: {longestStreak} {longestStreak === 1 ? 'day' : 'days'}</p></div>
+      </section>
+
+      <section className="panel mb-5 p-5 sm:p-6">
+        <h2 className="text-sm font-semibold text-white">Live check-in / check-out</h2>
+        <p className="mt-1 text-xs text-slate-500">Use this when recording attendance in real time.</p>
+        <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+          <button onClick={() => handleAttendanceAction('check-in')} disabled={processing || Boolean(today?.check_in)} className="primary-btn flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-40"><LogIn size={16} /> Check In</button>
+          <button onClick={() => handleAttendanceAction('check-out')} disabled={processing || !isCheckedIn} className="flex items-center justify-center gap-2 rounded-xl bg-rose-500 px-5 py-3 text-sm font-semibold text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-40"><LogOut size={16} /> Check Out</button>
+          <button onClick={loadAttendance} disabled={processing} className="secondary-btn flex items-center justify-center gap-2"><RefreshCw size={15} /> Refresh</button>
+        </div>
+      </section>
+
+      <section className="panel mb-5 p-5 sm:p-6">
+        <h2 className="text-sm font-semibold text-white">Add attendance manually</h2>
+        <p className="mt-1 text-xs text-slate-500">Choose a date and enter the actual check-in and check-out times. Saving an existing date will update that day's record.</p>
+        <form onSubmit={saveManualAttendance} className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <label className="text-xs text-slate-400">Attendance date<input type="date" max={localDateValue()} value={manualDate} onChange={e => setManualDate(e.target.value)} required className="mt-2 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-3 text-sm text-white" /></label>
+          <label className="text-xs text-slate-400">Check-in time<input type="time" value={manualCheckIn} onChange={e => setManualCheckIn(e.target.value)} required className="mt-2 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-3 text-sm text-white" /></label>
+          <label className="text-xs text-slate-400">Check-out time<input type="time" value={manualCheckOut} onChange={e => setManualCheckOut(e.target.value)} required className="mt-2 w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-3 text-sm text-white" /></label>
+          <div className="flex items-end"><button type="submit" disabled={processing || !manualDate || manualCheckOut <= manualCheckIn} className="primary-btn w-full disabled:cursor-not-allowed disabled:opacity-40">{processing ? 'Saving...' : 'Save Attendance'}</button></div>
+        </form>
+      </section>
+
+      <section className="panel mb-5 p-5 sm:p-6">
+        <div className="mb-4 flex items-center justify-between gap-3"><div><h2 className="text-sm font-semibold text-white">Attendance calendar</h2><p className="mt-1 text-xs text-slate-500">Green dates show recorded attendance. Select a date to view its details.</p></div><div className="flex items-center gap-2"><button aria-label="Previous month" onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1))} className="secondary-btn px-3">‹</button><span className="min-w-28 text-center text-xs font-medium text-slate-300">{calendarMonth.toLocaleDateString([], { month: 'long', year: 'numeric' })}</span><button aria-label="Next month" disabled={calendarMonth.getFullYear() === new Date().getFullYear() && calendarMonth.getMonth() >= new Date().getMonth()} onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1))} className="secondary-btn px-3 disabled:opacity-30">›</button></div></div>
+        <div className="grid grid-cols-7 gap-1 text-center">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <div key={day} className="py-2 text-[10px] font-semibold uppercase text-slate-500">{day}</div>)}
+          {calendarCells.map((day, index) => {
+            if (!day) return <div key={`blank-${index}`} className="h-11" />
+            const key = localDateValue(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), day))
+            const record = attendanceByDate.get(key)
+            const selected = key === selectedDate
+            const isFuture = key > localDateValue()
+            return <button key={key} disabled={isFuture} onClick={() => setSelectedDate(key)} className={`relative flex h-11 flex-col items-center justify-center rounded-xl text-xs transition ${selected ? 'ring-1 ring-violet-400 bg-violet-500/15 text-white' : record ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25' : 'text-slate-400 hover:bg-white/[.05]'} ${isFuture ? 'opacity-25' : ''}`}><span>{day}</span>{record && <span className="mt-0.5 h-1 w-1 rounded-full bg-emerald-400" />}</button>
+          })}
+        </div>
+        <div className="mt-4 rounded-xl border border-white/[.06] bg-white/[.02] p-4"><div className="text-xs font-medium text-white">{formatAttendanceDate(selectedDate)}</div>{selectedRecord ? <div className="mt-2 grid gap-2 text-xs text-slate-400 sm:grid-cols-3"><span>Check-in: <strong className="text-slate-200">{formatAttendanceTime(selectedRecord.check_in)}</strong></span><span>Check-out: <strong className="text-slate-200">{formatAttendanceTime(selectedRecord.check_out)}</strong></span><span>Duration: <strong className="font-mono text-slate-200">{formatDuration(Number(selectedRecord.total_seconds || 0))}</strong></span></div> : <p className="mt-2 text-xs text-slate-500">No attendance record for this date.</p>}</div>
+      </section>
+
+      <section className="panel overflow-hidden"><div className="border-b border-white/[.06] px-5 py-4"><h2 className="text-sm font-semibold text-white">Attendance history</h2><p className="mt-1 text-xs text-slate-500">Attendance records for the last 365 days</p></div>
+        {history.length === 0 ? <div className="px-5 py-12 text-center text-sm text-slate-500">No attendance records found.</div> : <div className="overflow-x-auto"><table className="w-full min-w-[600px] text-left"><thead><tr className="text-[10px] uppercase tracking-wider text-slate-500"><th className="px-5 py-3">Date</th><th className="px-5 py-3">Check-in</th><th className="px-5 py-3">Check-out</th><th className="px-5 py-3">Duration</th><th className="px-5 py-3">Status</th></tr></thead><tbody>{history.map(item => <tr key={item.id} className="border-t border-white/[.05] text-xs"><td className="px-5 py-4 text-slate-300">{formatAttendanceDate(item.attendance_date)}</td><td className="px-5 py-4 text-slate-400">{formatAttendanceTime(item.check_in)}</td><td className="px-5 py-4 text-slate-400">{formatAttendanceTime(item.check_out)}</td><td className="px-5 py-4 font-mono text-slate-300">{formatDuration(Number(item.total_seconds || 0))}</td><td className="px-5 py-4"><span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-emerald-300">{item.status === 'checked_out' ? 'Completed' : 'Checked In'}</span></td></tr>)}</tbody></table></div>}
+      </section>
+    </div>
+  )
 }
 
 function TimesheetPage({ entries, onAdd, onEdit, onDelete }) {

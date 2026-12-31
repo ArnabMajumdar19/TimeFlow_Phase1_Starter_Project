@@ -52,4 +52,13 @@ export const api = {
   pauseTimer: (id) => request(`/time-entries/timer/${id}/pause`, { method: 'POST' }),
   resumeTimer: (id) => request(`/time-entries/timer/${id}/resume`, { method: 'POST' }),
   stopTimer: (id) => request(`/time-entries/timer/${id}/stop`, { method: 'POST' }),
+
+  // Attendance operations
+  getAttendance: () => request('/attendance'),
+  checkIn: () => request('/attendance/check-in', { method: 'POST' }),
+  checkOut: () => request('/attendance/check-out', { method: 'POST' }),
+  saveManualAttendance: (record) => request('/attendance/manual', {
+    method: 'POST',
+    body: JSON.stringify(record),
+  }),
 }

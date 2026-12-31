@@ -6,6 +6,7 @@ require("dotenv").config();
 const pool = require("./db");
 const projectRoutes = require("./routes/projects");
 const timeEntryRoutes = require("./routes/timeEntries");
+const attendanceRoutes = require("./routes/attendance");
 
 const app = express();
 
@@ -47,6 +48,7 @@ app.use("/api/projects", projectRoutes);
 
 // Time Entry APIs
 app.use("/api/time-entries", timeEntryRoutes);
+app.use("/api/attendance", attendanceRoutes);
 
 const PORT = process.env.PORT || 5000;
 
