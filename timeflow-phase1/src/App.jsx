@@ -10,7 +10,7 @@ import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts'
 import { api } from './services/api'
-import { LogIn, LogOut, RefreshCw } from 'lucide-react'
+import { LogIn, LogOut, RefreshCw, Eye, EyeOff, Mail, LockKeyhole, Building2, ArrowRight, CheckCircle2 } from 'lucide-react'
 
 const navItems = [
   { label: 'Workspace', items: [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Time tracker', icon: Timer }, { label: 'Timesheet', icon: CalendarDays }, { label: 'Projects', icon: FolderKanban }, { label: 'Reports', icon: BarChart3 }, { label: 'Attendance', icon: CalendarCheck }] },
@@ -90,7 +90,7 @@ function mapActiveTimer(row, projectList = []) {
   }
 }
 
-function App() {
+function TimeFlowDashboard({ currentUser, onLogout }) {
   const [activeNav, setActiveNav] = useState('Overview')
   const [entries, setEntries] = useState([])
   const [projects, setProjects] = useState([])
@@ -624,6 +624,7 @@ function App() {
 
       {showProjectModal && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><form onSubmit={saveProject} className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111827] p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h3 className="text-base font-semibold text-white">{editingProject ? 'Edit project' : 'Create project'}</h3><p className="mt-1 text-xs text-slate-500">Organize your work and track time by project.</p></div><button type="button" onClick={() => setShowProjectModal(false)} className="rounded-lg p-2 text-slate-500 hover:bg-white/5"><X size={18}/></button></div><label className="mb-2 block text-xs text-slate-400">Project name</label><input autoFocus value={projectNameInput} onChange={e => setProjectNameInput(e.target.value)} placeholder="e.g. Oracle AI Agent Development" className="field mb-4 w-full" maxLength={80}/><label className="mb-2 block text-xs text-slate-400">Client / workspace</label><input value={projectClientInput} onChange={e => setProjectClientInput(e.target.value)} placeholder="e.g. Internal or client name" className="field mb-4 w-full" maxLength={80}/><label className="mb-2 block text-xs text-slate-400">Project colour</label><div className="mb-6 flex flex-wrap gap-2">{['#8B7CFF','#31C48D','#F5A94A','#38BDF8','#F472B6','#A3E635'].map(color => <button key={color} type="button" onClick={() => setProjectColorInput(color)} aria-label={`Choose ${color}`} className={`h-8 w-8 rounded-full border-2 ${projectColorInput === color ? 'border-white scale-110' : 'border-transparent'}`} style={{backgroundColor:color}}/>)}</div><div className="flex justify-end gap-2"><button type="button" onClick={() => setShowProjectModal(false)} className="secondary-btn">Cancel</button><button type="submit" className="primary-btn">{editingProject ? 'Save changes' : 'Create project'}</button></div></form></div>}
       {showEntryModal && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><form onSubmit={addManualEntry} className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111827] p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><div><h3 className="text-base font-semibold text-white">{editingEntry ? 'Edit time entry' : 'Add time entry'}</h3><p className="mt-1 text-xs text-slate-500">{editingEntry ? 'Update the details of this time record.' : "Record time you've already spent."}</p></div><button type="button" onClick={() => { setShowEntryModal(false); setEditingEntry(null) }} className="rounded-lg p-2 text-slate-500 hover:bg-white/5"><X size={18}/></button></div><label className="mb-2 block text-xs text-slate-400">Task description <span className="text-slate-600">(optional)</span></label><input autoFocus value={manualTask} onChange={e => setManualTask(e.target.value)} placeholder="What did you work on?" className="field mb-4 w-full"/><label className="mb-2 block text-xs text-slate-400">Project <span className="text-slate-600">(optional)</span></label><input list="manual-project-options" value={manualProject} onChange={e => setManualProject(e.target.value)} placeholder="Choose or type a project name" className="field mb-1 w-full" maxLength={80}/><datalist id="manual-project-options">{projects.map(p => <option key={p.name} value={p.name}/>)}</datalist><p className="mb-4 text-[10px] text-slate-500">Both fields start blank. Enter either a task description or a project name; you do not need both.</p><div className="mb-4"><label className="mb-2 block text-xs text-slate-400">Date</label><input type="date" value={manualDate} onChange={e => setManualDate(e.target.value)} className="field w-full" max={localDateValue()}/></div><label className="mb-2 block text-xs text-slate-400">Working hours</label><div className="mb-3 grid grid-cols-2 gap-3"><div><label className="mb-1 block text-[10px] text-slate-500">Start time</label><input type="time" value={manualStart} onChange={e => setManualStart(e.target.value)} className="field w-full"/></div><div><label className="mb-1 block text-[10px] text-slate-500">End time</label><input type="time" value={manualEnd} onChange={e => setManualEnd(e.target.value)} className="field w-full"/></div></div><p className="mb-6 text-[10px] text-slate-500">Duration is calculated automatically from the start and end times.</p><div className="flex justify-end gap-2"><button type="button" onClick={() => { setShowEntryModal(false); setEditingEntry(null) }} className="secondary-btn">Cancel</button><button type="submit" className="primary-btn">{editingEntry ? 'Save changes' : 'Save entry'}</button></div></form></div>}
+      <div className="fixed right-5 top-4 z-[70] flex items-center gap-2 rounded-xl border border-white/10 bg-[#111827]/90 px-3 py-2 shadow-xl backdrop-blur-xl"><span className="hidden text-[10px] text-slate-400 sm:inline">{currentUser?.name || currentUser?.email}</span><button onClick={onLogout} className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-300 hover:text-white"><LogOut size={13}/> Sign out</button></div>
       {toast && <div className="fixed bottom-5 right-5 z-[60] flex items-center gap-2 rounded-xl border border-emerald-400/20 bg-[#13251f] px-4 py-3 text-xs font-medium text-emerald-200 shadow-2xl"><Check size={15}/>{toast}</div>}
     </div>
   )
@@ -1040,6 +1041,149 @@ function StatCard({ title, value, change, icon: Icon, tone, note }) {
     amber: 'bg-amber-400/10 text-amber-300 ring-amber-400/10',
   }
   return <div className="panel p-5 transition duration-200 hover:-translate-y-0.5 hover:border-white/[.12]"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">{title}</span><span className={`grid h-9 w-9 place-items-center rounded-xl ring-1 ${tones[tone]}`}><Icon size={17}/></span></div><div className="mt-4 flex items-end justify-between gap-2"><div className="text-[25px] font-semibold tracking-tight text-white">{value}</div><span className="mb-1 flex items-center gap-0.5 text-[10px] font-semibold text-emerald-400"><ArrowUpRight size={12}/>{change}</span></div><div className="mt-1 text-[10px] text-slate-600">{note}</div></div>
+}
+
+
+
+function AuthScreen({ onAuthenticated }) {
+  const [mode, setMode] = useState('login')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [providerMessage, setProviderMessage] = useState('')
+
+  async function submit(event) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    if (mode === 'register' && password !== confirmPassword) {
+      setError('The passwords do not match.')
+      return
+    }
+    setBusy(true)
+    try {
+      if (mode === 'register') {
+        await api.register({ name, email, password })
+        setNotice('Account created. Sign in with your new credentials.')
+        setMode('login')
+        setPassword('')
+        setConfirmPassword('')
+      } else {
+        const result = await api.login({ email, password })
+        sessionStorage.setItem('timeflow_token', result.token)
+        onAuthenticated(result.user)
+      }
+    } catch (requestError) {
+      setError(requestError.message || 'Authentication failed. Please try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function showProviderSetup(provider) {
+    setProviderMessage(`${provider} sign-in is part of the next OAuth setup step. The provider application credentials and redirect URL must be configured before this option can authenticate users.`)
+  }
+
+  return (
+    <main className="auth-scene relative flex min-h-screen items-center justify-center overflow-hidden px-4 py-10 text-slate-100">
+      <div className="auth-grid" aria-hidden="true" />
+      <div className="auth-orb auth-orb-one" aria-hidden="true" />
+      <div className="auth-orb auth-orb-two" aria-hidden="true" />
+      <div className="auth-orb auth-orb-three" aria-hidden="true" />
+      <div className="auth-ring auth-ring-one" aria-hidden="true" />
+      <div className="auth-ring auth-ring-two" aria-hidden="true" />
+
+      <div className="auth-layout relative z-10 grid w-full max-w-5xl items-center gap-10 lg:grid-cols-[1fr_440px]">
+        <section className="auth-intro hidden lg:block">
+          <div className="mb-8 inline-flex items-center gap-3 rounded-full border border-white/10 bg-white/[.04] px-4 py-2 text-xs text-slate-300 backdrop-blur-xl">
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-violet-400/15 text-violet-200"><Clock3 size={16}/></span>
+            TIMEFLOW <span className="text-slate-600">/</span> WORKSPACE PLATFORM
+          </div>
+          <p className="mb-4 text-xs font-semibold uppercase tracking-[.32em] text-violet-300">Make every hour count</p>
+          <h1 className="max-w-xl font-['Space_Grotesk'] text-5xl font-semibold leading-[1.08] tracking-tight text-white xl:text-6xl">Your workday,<br/><span className="auth-gradient-text">in perfect flow.</span></h1>
+          <p className="mt-6 max-w-md text-sm leading-7 text-slate-400">A focused workspace for time tracking, attendance, projects and professional team productivity.</p>
+          <div className="mt-10 grid max-w-lg grid-cols-3 gap-3">
+            {[['01','Track time'],['02','Manage work'],['03','See progress']].map(([number,label]) => <div key={number} className="rounded-2xl border border-white/[.08] bg-white/[.035] p-4 backdrop-blur-xl"><div className="font-mono text-[10px] text-violet-300">{number}</div><div className="mt-2 text-xs font-medium text-slate-200">{label}</div></div>)}
+          </div>
+        </section>
+
+        <section className="auth-card relative w-full rounded-[28px] border border-white/[.12] p-6 shadow-2xl backdrop-blur-2xl sm:p-8">
+          <div className="auth-card-glow" aria-hidden="true" />
+          <div className="relative">
+            <div className="mb-7 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="grid h-11 w-11 place-items-center rounded-2xl border border-violet-300/20 bg-gradient-to-br from-violet-400 to-indigo-600 text-white shadow-lg shadow-violet-950/50"><Clock3 size={22}/></div>
+                <div><div className="font-['Space_Grotesk'] text-lg font-bold tracking-tight text-white">TimeFlow</div><div className="text-[10px] uppercase tracking-[.2em] text-slate-500">Professional workspace</div></div>
+              </div>
+              <div className="rounded-full border border-emerald-400/15 bg-emerald-400/[.07] px-3 py-1.5 text-[10px] font-medium text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"/>SECURE ACCESS</div>
+            </div>
+
+            <div className="mb-6">
+              <h2 className="font-['Space_Grotesk'] text-2xl font-semibold text-white">{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
+              <p className="mt-2 text-xs leading-5 text-slate-400">{mode === 'login' ? 'Sign in to continue to your TimeFlow workspace.' : 'Set up your professional TimeFlow account.'}</p>
+            </div>
+
+            <div className="mb-5 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => showProviderSetup('Google')} className="auth-provider-btn"><span className="auth-google-mark">G</span>Google</button>
+              <button type="button" onClick={() => showProviderSetup('Microsoft')} className="auth-provider-btn"><span className="auth-ms-mark"><i/><i/><i/><i/></span>Microsoft</button>
+            </div>
+            {providerMessage && <div className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/[.07] p-3 text-[11px] leading-5 text-amber-100">{providerMessage}</div>}
+
+            <div className="auth-divider mb-5"><span>OR CONTINUE WITH EMAIL</span></div>
+
+            <form onSubmit={submit} className="space-y-4">
+              {mode === 'register' && <div><label className="mb-2 block text-[11px] font-medium text-slate-300">Full name</label><div className="auth-input-wrap"><Building2 size={15}/><input value={name} onChange={e => setName(e.target.value)} placeholder="Your full name" autoComplete="name" maxLength={150} required/></div></div>}
+              <div><label className="mb-2 block text-[11px] font-medium text-slate-300">Work email</label><div className="auth-input-wrap"><Mail size={15}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@company.com" autoComplete="email" maxLength={254} required/></div></div>
+              <div><label className="mb-2 block text-[11px] font-medium text-slate-300">Password</label><div className="auth-input-wrap"><LockKeyhole size={15}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter your password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={8} required/><button type="button" className="auth-eye" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}</button></div></div>
+              {mode === 'register' && <div><label className="mb-2 block text-[11px] font-medium text-slate-300">Confirm password</label><div className="auth-input-wrap"><LockKeyhole size={15}/><input type={showPassword ? 'text' : 'password'} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Re-enter your password" autoComplete="new-password" minLength={8} required/></div></div>}
+              {error && <div role="alert" className="rounded-xl border border-rose-400/20 bg-rose-400/[.07] px-3 py-2.5 text-[11px] text-rose-200">{error}</div>}
+              {notice && <div role="status" className="rounded-xl border border-emerald-400/20 bg-emerald-400/[.07] px-3 py-2.5 text-[11px] text-emerald-200">{notice}</div>}
+              <button type="submit" disabled={busy} className="auth-submit-btn w-full">{busy ? 'Please wait…' : mode === 'login' ? 'Sign in to TimeFlow' : 'Create account'} <ArrowRight size={16}/></button>
+            </form>
+
+            <div className="mt-6 text-center text-xs text-slate-400">{mode === 'login' ? "Don't have a TimeFlow account?" : 'Already have an account?'} <button type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setNotice(''); setProviderMessage('') }} className="font-semibold text-violet-300 transition hover:text-violet-200">{mode === 'login' ? 'Create account' : 'Sign in'}</button></div>
+            <div className="mt-7 flex items-center justify-center gap-2 border-t border-white/[.07] pt-5 text-[10px] text-slate-500"><ShieldCheck size={13} className="text-emerald-400"/> Professional access · Your workspace stays focused</div>
+          </div>
+        </section>
+      </div>
+      <div className="absolute bottom-4 left-0 right-0 z-10 text-center text-[10px] text-slate-600">© 2027 TimeFlow · Built for professional productivity</div>
+    </main>
+  )
+}
+
+function App() {
+  const [user, setUser] = useState(null)
+  const [checkingSession, setCheckingSession] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    const token = sessionStorage.getItem('timeflow_token')
+    if (!token) {
+      setCheckingSession(false)
+      return () => { active = false }
+    }
+    api.getCurrentUser()
+      .then(result => { if (active) setUser(result.user) })
+      .catch(() => { if (active) sessionStorage.removeItem('timeflow_token') })
+      .finally(() => { if (active) setCheckingSession(false) })
+    return () => { active = false }
+  }, [])
+
+  function logout() {
+    sessionStorage.removeItem('timeflow_token')
+    setUser(null)
+  }
+
+  if (checkingSession) {
+    return <div className="auth-loading"><div className="auth-loading-mark"><Clock3 size={22}/></div><span>Preparing your workspace…</span></div>
+  }
+  if (!user) return <AuthScreen onAuthenticated={setUser}/>
+  return <TimeFlowDashboard currentUser={user} onLogout={logout}/>
 }
 
 export default App

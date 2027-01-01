@@ -4,6 +4,8 @@ const cors = require("cors");
 require("dotenv").config();
 
 const pool = require("./db");
+
+const authRoutes = require("./routes/auth");
 const projectRoutes = require("./routes/projects");
 const timeEntryRoutes = require("./routes/timeEntries");
 const attendanceRoutes = require("./routes/attendance");
@@ -33,6 +35,7 @@ app.get("/api/test-db", async (req, res) => {
       database: result.rows[0].database,
       status: "success"
     });
+
   } catch (error) {
     console.error(error.message);
 
@@ -43,10 +46,12 @@ app.get("/api/test-db", async (req, res) => {
   }
 });
 
-// Project APIs
-app.use("/api/projects", projectRoutes);
+// Authentication APIs
+app.use("/api/auth", authRoutes);
 
-// Time Entry APIs
+// Existing APIs remain available for now.
+// We will protect them using authentication in the next step.
+app.use("/api/projects", projectRoutes);
 app.use("/api/time-entries", timeEntryRoutes);
 app.use("/api/attendance", attendanceRoutes);
 
