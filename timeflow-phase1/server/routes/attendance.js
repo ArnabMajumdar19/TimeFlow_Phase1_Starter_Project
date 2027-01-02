@@ -1,11 +1,10 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
+const authenticateToken = require("../middleware/authMiddleware");
 
-const DEV_USER_ID = Number(process.env.DEV_USER_ID);
-if (!Number.isSafeInteger(DEV_USER_ID) || DEV_USER_ID <= 0) {
-  throw new Error("Invalid DEV_USER_ID. Check your server/.env configuration.");
-}
+// Require a valid login token for every attendance endpoint.
+router.use(authenticateToken);
 
 const TIME_ZONE = "Asia/Kolkata";
 function todayInIndia() {
@@ -30,7 +29,7 @@ router.get("/", async (req, res) => {
       `SELECT id, attendance_date, check_in, check_out, total_seconds, status
        FROM attendance WHERE user_id = $1
        AND attendance_date >= CURRENT_DATE - INTERVAL '364 days'
-       ORDER BY attendance_date DESC`, [DEV_USER_ID]
+       ORDER BY attendance_date DESC`, [req.user.id]
     );
     res.json({ today: result.rows.find(row => String(row.attendance_date).slice(0, 10) === today) || null, history: result.rows });
   } catch (error) {
@@ -50,7 +49,7 @@ router.post("/check-in", async (req, res) => {
            status = CASE WHEN attendance.check_in IS NULL THEN 'checked_in' ELSE attendance.status END,
            updated_at = CURRENT_TIMESTAMP
        WHERE attendance.check_in IS NULL AND attendance.check_out IS NULL
-       RETURNING *`, [DEV_USER_ID, date]
+       RETURNING *`, [req.user.id, date]
     );
     if (!result.rows.length) return res.status(409).json({ message: "Attendance is already recorded for today. Use manual attendance to correct it." });
     res.json({ message: "Check-in recorded.", attendance: result.rows[0] });
@@ -68,7 +67,7 @@ router.post("/check-out", async (req, res) => {
        total_seconds = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - check_in))))::INTEGER,
        status = 'checked_out', updated_at = CURRENT_TIMESTAMP
        WHERE user_id = $1 AND attendance_date = $2 AND check_in IS NOT NULL AND check_out IS NULL
-       RETURNING *`, [DEV_USER_ID, date]
+       RETURNING *`, [req.user.id, date]
     );
     if (!result.rows.length) return res.status(400).json({ message: "No active check-in found for today." });
     res.json({ message: "Check-out recorded.", attendance: result.rows[0] });
@@ -100,7 +99,7 @@ router.post("/manual", async (req, res) => {
        ON CONFLICT (user_id, attendance_date) DO UPDATE SET
          check_in = EXCLUDED.check_in, check_out = EXCLUDED.check_out,
          total_seconds = EXCLUDED.total_seconds, status = 'checked_out', updated_at = CURRENT_TIMESTAMP
-       RETURNING *`, [DEV_USER_ID, date, checkIn, checkOut]
+       RETURNING *`, [req.user.id, date, checkIn, checkOut]
     );
     res.json({ message: "Manual attendance saved successfully.", attendance: result.rows[0] });
   } catch (error) {

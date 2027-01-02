@@ -49,8 +49,7 @@ app.get("/api/test-db", async (req, res) => {
 // Authentication APIs
 app.use("/api/auth", authRoutes);
 
-// Existing APIs remain available for now.
-// We will protect them using authentication in the next step.
+// Business data APIs require a valid JWT. Each route scopes queries to req.user.id.
 app.use("/api/projects", projectRoutes);
 app.use("/api/time-entries", timeEntryRoutes);
 app.use("/api/attendance", attendanceRoutes);

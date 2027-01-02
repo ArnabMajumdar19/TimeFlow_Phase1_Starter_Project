@@ -2,16 +2,10 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
+const authenticateToken = require("../middleware/authMiddleware");
 
-// Temporary development user.
-// Authentication will replace this in Phase 5.
-const DEV_USER_ID = Number(process.env.DEV_USER_ID);
-
-if (!Number.isSafeInteger(DEV_USER_ID) || DEV_USER_ID <= 0) {
-  throw new Error(
-    "Invalid DEV_USER_ID. Check your server/.env configuration."
-  );
-}
+// Require a valid login token for every time-entry and timer endpoint.
+router.use(authenticateToken);
 
 // Helper: validate positive database IDs
 function isValidId(id) {
@@ -47,7 +41,7 @@ async function resolveProject(client, projectId, projectName) {
        WHERE id = $1
          AND user_id = $2
          AND is_active = TRUE`,
-      [id, DEV_USER_ID]
+      [id, req.user.id]
     );
 
     if (result.rows.length === 0) {
@@ -75,7 +69,7 @@ async function resolveProject(client, projectId, projectName) {
        FROM projects
        WHERE user_id = $1
          AND LOWER(name) = LOWER($2)`,
-      [DEV_USER_ID, name]
+      [req.user.id, name]
     );
 
     if (existing.rows.length > 0) {
@@ -90,7 +84,7 @@ async function resolveProject(client, projectId, projectName) {
            WHERE id = $1
              AND user_id = $2
            RETURNING id, name, is_active`,
-          [project.id, DEV_USER_ID]
+          [project.id, req.user.id]
         );
 
         return updated.rows[0];
@@ -104,7 +98,7 @@ async function resolveProject(client, projectId, projectName) {
       `INSERT INTO projects (user_id, name)
        VALUES ($1, $2)
        RETURNING id, name, is_active`,
-      [DEV_USER_ID, name]
+      [req.user.id, name]
     );
 
     return created.rows[0];
@@ -135,7 +129,7 @@ router.get("/", async (req, res) => {
          AND is_deleted = FALSE
          AND timer_status = 'completed'
        ORDER BY start_time DESC NULLS LAST`,
-      [DEV_USER_ID]
+      [req.user.id]
     );
 
     res.json(result.rows);
@@ -239,7 +233,7 @@ router.post("/", async (req, res) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
       [
-        DEV_USER_ID,
+        req.user.id,
         project ? project.id : null,
         project ? project.name : null,
         cleanDescription || null,
@@ -324,7 +318,7 @@ router.put("/:id", async (req, res) => {
        WHERE id = $1
          AND user_id = $2
          AND is_deleted = FALSE`,
-      [entryId, DEV_USER_ID]
+      [entryId, req.user.id]
     );
 
     if (existing.rows.length === 0) {
@@ -448,7 +442,7 @@ router.put("/:id", async (req, res) => {
         newEnd,
         duration,
         entryId,
-        DEV_USER_ID
+        req.user.id
       ]
     );
 
@@ -514,7 +508,7 @@ router.delete("/:id", async (req, res) => {
          AND user_id = $2
          AND is_deleted = FALSE
        RETURNING id, user_id, description, project_name_snapshot`,
-      [entryId, DEV_USER_ID]
+      [entryId, req.user.id]
     );
 
     if (result.rows.length === 0) {
@@ -552,7 +546,7 @@ router.get("/timer/active", async (req, res) => {
          AND timer_status IN ('running', 'paused')
        ORDER BY created_at DESC
        LIMIT 1`,
-      [DEV_USER_ID]
+      [req.user.id]
     );
 
     res.json({ timer: result.rows[0] || null });
@@ -586,7 +580,7 @@ router.post("/timer/start", async (req, res) => {
        WHERE user_id = $1 AND is_deleted = FALSE
          AND timer_status IN ('running', 'paused')
        FOR UPDATE`,
-      [DEV_USER_ID]
+      [req.user.id]
     );
     if (active.rows.length) {
       await client.query("ROLLBACK");
@@ -601,7 +595,7 @@ router.post("/timer/start", async (req, res) => {
          start_time, end_time, duration_seconds, timer_status, last_resumed_at
        ) VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, NULL, 0, 'running', CURRENT_TIMESTAMP)
        RETURNING *`,
-      [DEV_USER_ID, project ? project.id : null, project ? project.name : null, description || null]
+      [req.user.id, project ? project.id : null, project ? project.name : null, description || null]
     );
 
     await client.query("COMMIT");
@@ -633,7 +627,7 @@ router.post("/timer/:id/pause", async (req, res) => {
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND user_id = $2 AND is_deleted = FALSE AND timer_status = 'running'
        RETURNING *`,
-      [id, DEV_USER_ID]
+      [id, req.user.id]
     );
     if (!result.rows.length) return res.status(409).json({ message: "Timer is not running or was not found" });
     res.json({ message: "Timer paused", timer: result.rows[0] });
@@ -656,7 +650,7 @@ router.post("/timer/:id/resume", async (req, res) => {
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND user_id = $2 AND is_deleted = FALSE AND timer_status = 'paused'
        RETURNING *`,
-      [id, DEV_USER_ID]
+      [id, req.user.id]
     );
     if (!result.rows.length) return res.status(409).json({ message: "Timer is not paused or was not found" });
     res.json({ message: "Timer resumed", timer: result.rows[0] });
@@ -686,7 +680,7 @@ router.post("/timer/:id/stop", async (req, res) => {
        WHERE id = $1 AND user_id = $2 AND is_deleted = FALSE
          AND timer_status IN ('running', 'paused')
        RETURNING *`,
-      [id, DEV_USER_ID]
+      [id, req.user.id]
     );
     if (!result.rows.length) return res.status(409).json({ message: "Timer is not active or was not found" });
     res.json({ message: "Timer stopped and saved", entry: result.rows[0] });

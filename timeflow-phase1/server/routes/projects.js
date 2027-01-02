@@ -2,9 +2,10 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
+const authenticateToken = require("../middleware/authMiddleware");
 
-// Temporary development user
-const DEV_USER_ID = Number(process.env.DEV_USER_ID || 1);
+// Every project operation is scoped to the authenticated user.
+router.use(authenticateToken);
 
 // GET: Display active projects
 router.get("/", async (req, res) => {
@@ -14,7 +15,7 @@ router.get("/", async (req, res) => {
        FROM projects
        WHERE user_id = $1 AND is_active = TRUE
        ORDER BY created_at DESC`,
-      [DEV_USER_ID]
+      [req.user.id]
     );
 
     res.json(result.rows);
@@ -46,7 +47,7 @@ router.post("/", async (req, res) => {
       `SELECT id, name, is_active
        FROM projects
        WHERE user_id = $1 AND LOWER(name) = LOWER($2)`,
-      [DEV_USER_ID, name]
+      [req.user.id, name]
     );
 
     if (existing.rows.length > 0) {
@@ -58,7 +59,7 @@ router.post("/", async (req, res) => {
          SET is_active = TRUE, updated_at = CURRENT_TIMESTAMP
          WHERE id = $1 AND user_id = $2
          RETURNING *`,
-        [project.id, DEV_USER_ID]
+        [project.id, req.user.id]
       );
 
       return res.json({
@@ -71,7 +72,7 @@ router.post("/", async (req, res) => {
       `INSERT INTO projects (user_id, name)
        VALUES ($1, $2)
        RETURNING *`,
-      [DEV_USER_ID, name]
+      [req.user.id, name]
     );
 
     res.status(201).json({
@@ -111,7 +112,7 @@ router.put("/:id", async (req, res) => {
        SET name = $1, updated_at = CURRENT_TIMESTAMP
        WHERE id = $2 AND user_id = $3 AND is_active = TRUE
        RETURNING *`,
-      [name, projectId, DEV_USER_ID]
+      [name, projectId, req.user.id]
     );
 
     if (result.rows.length === 0) {
@@ -128,7 +129,7 @@ router.put("/:id", async (req, res) => {
        WHERE project_id = $2
          AND user_id = $3
          AND is_deleted = FALSE`,
-      [name, projectId, DEV_USER_ID]
+      [name, projectId, req.user.id]
     );
 
     await client.query("COMMIT");
@@ -172,7 +173,7 @@ router.delete("/:id", async (req, res) => {
        SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND user_id = $2 AND is_active = TRUE
        RETURNING id, name`,
-      [projectId, DEV_USER_ID]
+      [projectId, req.user.id]
     );
 
     if (result.rows.length === 0) {
